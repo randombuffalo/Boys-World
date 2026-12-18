@@ -18,9 +18,12 @@ Pushing to `main` deploys to GitHub Pages via `.github/workflows/deploy.yml`
 
 - **Build anywhere** on open grass. Vikings always take the shortest route to your
   camp, so towers and Junk Walls reshape their path, but you can never fully block it.
-- **Chief Snagtooth** (the hero): tap/click the ground to move him. He fights
-  vikings near his post, levels up, and has a **STOMP** that stuns everything nearby.
-- **Gold** comes from bonks, clearing waves, and calling waves early (gong).
+- **Chief Snagtooth** (the hero): tap/click the ground or use WASD/arrows to move him.
+  He fights vikings near his post on his own, Space swings his club, and **STOMP**
+  stuns everything nearby. If he falls he respawns after 12 seconds; the game only
+  ends when the shinies run out.
+- **Waves** never start on their own: press NEXT WAVE (or Enter) when you're ready.
+- **Gold** comes from bonks, clearing waves, and calling a wave while vikings are still on the field.
   Spend it on more towers or on upgrades (3 levels each).
 - Lose a shiny every time a viking reaches the camp. Lose them all and it's over.
   Stars depend on how many shinies you keep.
@@ -33,7 +36,7 @@ Pushing to `main` deploys to GitHub Pages via `.github/workflows/deploy.yml`
 | Bog Shaman | Slows + chain zaps |
 | Rock Gang | Short range, heavy hit, knockback, ignores armor |
 
-Keyboard: `1`–`5` towers, `Space` gong, `Q` stomp, `F` speed, `U` upgrade, `Esc` cancel/pause.
+Keyboard: `WASD`/arrows move the Chief, `Space` swing, `Q` stomp, `1`–`5` towers, `Enter` next wave, `F` speed, `U` upgrade, `X` sell, `Esc` cancel/pause.
 
 ## Code map
 

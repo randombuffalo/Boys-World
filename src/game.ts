@@ -6,7 +6,7 @@ import { LEVELS, type LevelDef } from './levels';
 import { Grid, K, type Pt } from './grid';
 import { ART, C, drawSpr, renderMap, type Sprite } from './art';
 import { sfx } from './audio';
-import { UI, txt, panel, wrap, FONT } from './ui';
+import { UI, txt, panel, wrap, FONT, fs } from './ui';
 
 export interface AppApi {
   ui: UI;
@@ -60,12 +60,12 @@ const CREW: Record<TowerKind, { x: number; y: number }> = {
 export class Game {
   def: LevelDef; grid: Grid; bg: HTMLCanvasElement;
   gold: number; shinies = START_SHINIES;
-  wave = -1; cleared = -1; waveTime = 0; queue: QItem[] = []; countdown: number | null = null; spawnRot = 0;
+  wave = -1; cleared = -1; waveTime = 0; queue: QItem[] = []; spawnRot = 0;
   enemies: Enemy[] = []; towers: Tower[] = []; projs: Proj[] = []; parts: Part[] = []; texts: FText[] = [];
   bubbles: Bubble[] = []; corpses: Corpse[] = []; zaps: Zap[] = []; rings: Ring[] = []; boats: Boat[] = []; lights: Light[] = [];
   hero = {
     x: 0, y: 0, hp: HERO.hp, maxHp: HERO.hp, lvl: 1, xp: 0, alive: true, respawn: 0, atkT: 0, swing: 0,
-    rx: 0, ry: 0, path: [] as Pt[], dir: 1, walkT: 0, flash: 0, stompCd: 0, lastHurt: 0, moving: false, target: null as Enemy | null,
+    rx: 0, ry: 0, route: [] as Pt[], routeKey: -1, routeT: 0, cmd: false, dir: 1, walkT: 0, flash: 0, stompCd: 0, lastHurt: 0, moving: false, target: null as Enemy | null,
   };
   camp = { x: 0, y: 0, shake: 0 };
   speed = 1; paused = false; intro = true; over: null | 'win' | 'lose' = null; overT = 0; stars = 0;
@@ -74,6 +74,7 @@ export class Game {
   hoverTile: Pt | null = null;
   shake = 0; time = 0; chuckleT = 5; barkCd = 0; banner: { text: string; sub: string; t: number } | null = null;
   toast: { text: string; t: number } | null = null;
+  keys = new Set<string>();
   slowmo = 0; killWindow: number[] = []; touchMode = false;
   dark: HTMLCanvasElement | null = null;
 
@@ -141,11 +142,11 @@ export class Game {
   canGong() { return !this.over && this.wave < this.def.waves.length - 1 && this.queue.length === 0; }
   startWave() {
     if (!this.canGong()) return;
-    if (this.countdown !== null && this.countdown > 1) {
-      const bonus = Math.ceil(this.countdown);
-      this.gold += bonus; this.addText(W - 90, BAR_Y - 16, `+${bonus} early bonus!`, C.gold, 16);
+    if (this.wave >= 0 && this.enemies.length > 0) {
+      const bonus = this.earlyBonus();
+      this.gold += bonus; this.addText(W - 90, BAR_Y - 16, `+${bonus} brave bonus!`, C.gold, 16);
     }
-    this.wave++; this.waveTime = 0; this.countdown = null;
+    this.wave++; this.waveTime = 0;
     for (const g of this.def.waves[this.wave]) {
       for (let i = 0; i < g.n; i++) {
         let s = g.s;
@@ -156,6 +157,9 @@ export class Game {
     this.banner = { text: `WAVE ${this.wave + 1}`, sub: this.wave === this.def.waves.length - 1 ? 'Final wave!' : this.waveHint(), t: 2.2 };
     sfx.gong();
   }
+  /** Extra gold for calling the next wave while vikings are still on the field. */
+  earlyBonus() { return 10 + this.wave * 3; }
+  waitingForGong() { return this.canGong() && this.wave >= 0 && this.enemies.length === 0; }
   waveHint() {
     const kinds = new Set(this.def.waves[this.wave].map(g => g.e));
     if (kinds.has('jarl')) return 'The Jarl is coming!';
@@ -214,8 +218,6 @@ export class Game {
       } else this.spawnEnemy(q.e, q.s);
       this.queue.splice(i, 1);
     }
-    if (this.wave >= 0 && this.queue.length === 0 && this.countdown === null && this.wave < this.def.waves.length - 1) this.countdown = 25;
-    if (this.countdown !== null) { this.countdown -= dt; if (this.countdown <= 0) { this.countdown = 0; this.startWave(); } }
     for (const b of this.boats) {
       if (b.state === 'in') { b.y -= 110 * dt; if (b.y <= b.ty) { b.y = b.ty; b.state = 'wait'; sfx.thunk(); this.burst(b.x, b.y, 12, ['#cfe8f5', '#8fc0dc'], 60, 100, 3); } }
       else if (b.state === 'wait') { b.idle += dt; if (b.idle > 3 && !this.queue.some(q => q.s === b.s && q.t < this.waveTime + 3)) b.state = 'out'; }
@@ -240,7 +242,7 @@ export class Game {
       const t = this.tileOf(e.x, e.y);
       if (g.inb(t.x, t.y) && g.baseWalk(t.x, t.y) && !isFinite(d[t.y * COLS + t.x])) return { ok: false, why: 'That would trap a viking!' };
     }
-    if (this.gold < cost) return { ok: false, why: 'Not enough gold' };
+    if (this.gold < cost) return { ok: false, why: `Need ${cost - this.gold} more gold` };
     return { ok: true, why: '' };
   }
   place(tx: number, ty: number, kind: TowerKind) {
@@ -261,7 +263,7 @@ export class Game {
     const lv = TOWERS[t.kind].levels;
     if (t.lvl >= lv.length - 1) return;
     const cost = lv[t.lvl + 1].cost;
-    if (this.gold < cost) { this.flashToast('Not enough gold'); sfx.error(); return; }
+    if (this.gold < cost) { this.flashToast(`Need ${cost - this.gold} more gold to upgrade`); sfx.error(); return; }
     this.gold -= cost; t.spent += cost; t.lvl++; t.built = 0.25;
     sfx.upgrade(); sfx.chuckle(1.1);
     this.burst(t.x, t.y - 20, 16, [C.gold, C.goldL, '#ffffff'], 70, 60, 3, 0.7);
@@ -284,7 +286,7 @@ export class Game {
     const h = this.hero; if (!h.alive) return;
     h.hp -= n; h.flash = 0.12; h.lastHurt = 0;
     if (h.hp <= 0) {
-      h.alive = false; h.respawn = HERO.respawn; h.path = [];
+      h.alive = false; h.respawn = HERO.respawn; h.route = []; h.cmd = false;
       this.corpses.push({ spr: ART.chief[0], x: h.x, y: h.y, vx: (Math.random() - 0.5) * 120, vy: -260, rot: 0, vr: 9, ground: h.y + 4, life: 2.2, flip: h.dir < 0, bounced: false });
       sfx.goblinOw(); this.bubble('Ooowww!', null, h.x, h.y - 50, 0, true, 1.4);
       for (const e of this.enemies) e.engaged = false;
@@ -292,16 +294,95 @@ export class Game {
   }
   heroMove(x: number, y: number) {
     const h = this.hero; if (!h.alive) return;
-    const s = this.tileOf(h.x, h.y), t = this.tileOf(x, y);
-    const start = this.grid.walk(s.x, s.y) ? s : t;
-    const p = this.grid.path(start.x, start.y, t.x, t.y);
-    if (!p) return;
-    h.path = p.map(q => ({ x: tileCx(q.x), y: tileCy(q.y) + 6 }));
-    if (h.path.length) { h.path[h.path.length - 1] = { x, y: Math.max(MAP_Y + 10, y) }; }
-    h.rx = x; h.ry = y; h.target = null;
-    sfx.chiefGrunt();
+    const t = this.tileOf(x, y);
+    if (!this.grid.walk(t.x, t.y)) return;
+    h.rx = x; h.ry = Math.max(MAP_Y + 10, y); h.target = null; h.cmd = true; h.route = []; h.routeKey = -1;
     this.rings.push({ x, y, r: 2, max: 14, life: 0.4, color: '#ffe066' });
-    if (Math.random() < 0.3) this.bubble(pick(BARKS.chief), h, h.x, h.y, -52, true, 1.2);
+    if (Math.random() < 0.2) this.bubble(pick(BARKS.chief), h, h.x, h.y, -52, true, 1.2);
+  }
+  /** Can the Chief's feet stand at (x,y)? Checks a small box against blocked tiles. */
+  heroFree(x: number, y: number) {
+    if (x < 4 || x > W - 4 || y < MAP_Y + 8 || y > BAR_Y - 2) return false;
+    for (const [ox, oy] of [[-5, -6], [5, -6], [-5, 0], [5, 0]]) {
+      const t = this.tileOf(x + ox, y + oy);
+      if (!this.grid.walk(t.x, t.y)) return false;
+    }
+    return true;
+  }
+  lineClear(x0: number, y0: number, x1: number, y1: number) {
+    const d = Math.hypot(x1 - x0, y1 - y0), n = Math.ceil(d / 5);
+    for (let i = 1; i <= n; i++) if (!this.heroFree(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n)) return false;
+    return true;
+  }
+  nearestWalk(x: number, y: number): Pt | null {
+    const t = this.tileOf(x, y);
+    if (this.grid.walk(t.x, t.y)) return t;
+    let best: Pt | null = null, bd = Infinity;
+    for (let ty = 0; ty < ROWS; ty++) for (let tx = 0; tx < COLS; tx++) {
+      if (!this.grid.walk(tx, ty)) continue;
+      const d = Math.hypot(tileCx(tx) - x, tileCy(ty) - y);
+      if (d < bd) { bd = d; best = { x: tx, y: ty }; }
+    }
+    return best;
+  }
+  /** Step with wall sliding. Returns true if moved at all. */
+  heroStep(dx: number, dy: number) {
+    const h = this.hero; let moved = false;
+    if (dx && this.heroFree(h.x + dx, h.y)) { h.x += dx; moved = true; }
+    if (dy && this.heroFree(h.x, h.y + dy)) { h.y += dy; moved = true; }
+    if (Math.abs(dx) > 0.05) h.dir = dx > 0 ? 1 : -1;
+    return moved;
+  }
+  /** Walk toward (tx,ty), pathfinding around obstacles. Returns true when within `stop`. */
+  heroGoTo(tx: number, ty: number, stop: number, dt: number) {
+    const h = this.hero;
+    const d = Math.hypot(tx - h.x, ty - h.y);
+    if (d <= stop) { h.route = []; return true; }
+    let wx = tx, wy = ty;
+    if (!this.lineClear(h.x, h.y, tx, ty)) {
+      const goal = this.nearestWalk(tx, ty);
+      const key = goal ? goal.y * COLS + goal.x : -1;
+      h.routeT -= dt;
+      if (goal && (key !== h.routeKey || h.routeT <= 0 || !h.route.length)) {
+        const st = this.nearestWalk(h.x, h.y - 4);
+        const p = st ? this.grid.path(st.x, st.y, goal.x, goal.y) : null;
+        h.route = p ? p.map(q => ({ x: tileCx(q.x), y: tileCy(q.y) + 6 })) : [];
+        if (st && !this.heroFree(h.x, h.y)) h.route.unshift({ x: tileCx(st.x), y: tileCy(st.y) + 6 });
+        h.routeKey = key; h.routeT = 0.5;
+      }
+      // skip waypoints we can already see past
+      while (h.route.length > 1 && this.lineClear(h.x, h.y, h.route[1].x, h.route[1].y)) h.route.shift();
+      if (h.route.length) {
+        wx = h.route[0].x; wy = h.route[0].y;
+        if (Math.hypot(wx - h.x, wy - h.y) < 2) { h.route.shift(); if (h.route.length) { wx = h.route[0].x; wy = h.route[0].y; } }
+      } else return true; // unreachable: give up
+    } else h.route = [];
+    const dx = wx - h.x, dy = wy - h.y, dd = Math.hypot(dx, dy) || 1;
+    const s = Math.min(dd, HERO.speed * dt);
+    if (!this.heroStep(dx / dd * s, dy / dd * s)) {
+      // wedged against a corner: hop to the nearest open tile center
+      const n = this.nearestWalk(h.x, h.y - 4);
+      if (n) { const cx = tileCx(n.x), cy = tileCy(n.y) + 6; const k = Math.hypot(cx - h.x, cy - h.y) || 1; h.x += (cx - h.x) / k * s; h.y += (cy - h.y) / k * s; }
+    }
+    h.walkT += dt * 8; h.moving = true;
+    return false;
+  }
+  /** Manual club swing (Space): hits everything in front of the Chief. */
+  swing() {
+    const h = this.hero;
+    if (!h.alive || this.over || h.atkT > 0) return;
+    h.atkT = HERO.rate; h.swing = 0.25;
+    const dmg = HERO.dmg + (h.lvl - 1) * HERO.dmgLvl;
+    let hit = 0;
+    for (const e of this.enemies) {
+      if (e.dead || e.hop > 0) continue;
+      const dx = e.x - h.x, dy = e.y - h.y;
+      if (Math.hypot(dx, dy) <= HERO.reach + 10 && dx * h.dir > -8) {
+        this.damage(e, dmg, false, 'hero'); hit++;
+        this.burst(e.x, e.y - 12, 4, ['#ffffff', C.fireY], 50, 60, 2, 0.3);
+      }
+    }
+    if (hit) sfx.bonk(); else sfx.whoosh();
   }
   stomp() {
     const h = this.hero;
@@ -326,12 +407,12 @@ export class Game {
   }
   updateHero(dt: number) {
     const h = this.hero;
-    h.flash -= dt; h.swing -= dt; h.stompCd = Math.max(0, h.stompCd - dt); h.lastHurt += dt;
+    h.flash -= dt; h.swing -= dt; h.atkT -= dt; h.stompCd = Math.max(0, h.stompCd - dt); h.lastHurt += dt;
     if (!h.alive) {
       h.respawn -= dt;
       if (h.respawn <= 0) {
         const sp = this.heroSpawnPoint();
-        Object.assign(h, { alive: true, hp: h.maxHp, x: sp.x, y: sp.y, rx: sp.x, ry: sp.y, path: [] });
+        Object.assign(h, { alive: true, hp: h.maxHp, x: sp.x, y: sp.y, rx: sp.x, ry: sp.y, route: [], cmd: false });
         this.bubble("I'm back!", h, h.x, h.y, -52, true, 1.4); sfx.chiefLaugh();
         this.burst(h.x, h.y - 10, 14, [C.g1, C.g3, '#ffffff'], 60, 40, 3, 0.6);
       }
@@ -340,17 +421,23 @@ export class Game {
     const engagedEnemies = this.enemies.filter(e => e.engaged);
     if (!engagedEnemies.length && h.lastHurt > 3) h.hp = Math.min(h.maxHp, h.hp + 12 * dt);
     h.moving = false;
-    const moveTo = (tx: number, ty: number, stop = 1) => {
-      const dx = tx - h.x, dy = ty - h.y, d = Math.hypot(dx, dy);
-      if (d <= stop) return true;
-      const s = Math.min(d - stop, HERO.speed * dt);
-      h.x += dx / d * s; h.y += dy / d * s; if (Math.abs(dx) > 0.5) h.dir = dx > 0 ? 1 : -1;
-      h.walkT += dt * 8; h.moving = true; return false;
-    };
-    if (h.path.length) {
-      if (moveTo(h.path[0].x, h.path[0].y, 1)) h.path.shift();
+    // keyboard control (WASD / arrows)
+    const k = this.keys;
+    const kx = (k.has('d') || k.has('arrowright') ? 1 : 0) - (k.has('a') || k.has('arrowleft') ? 1 : 0);
+    const ky = (k.has('s') || k.has('arrowdown') ? 1 : 0) - (k.has('w') || k.has('arrowup') ? 1 : 0);
+    if (kx || ky) {
+      const n = Math.hypot(kx, ky), s = HERO.speed * dt;
+      if (!this.heroStep(kx / n * s, ky / n * s)) {
+        // nudge around corners so he doesn't snag on tile edges
+        const t = this.tileOf(h.x, h.y - 3), cx = tileCx(t.x), cy = tileCy(t.y) + 6;
+        if (kx) this.heroStep(0, Math.sign(cy - h.y) * Math.min(Math.abs(cy - h.y), s));
+        if (ky) this.heroStep(Math.sign(cx - h.x) * Math.min(Math.abs(cx - h.x), s), 0);
+      }
+      h.moving = true; h.walkT += dt * 8;
+      h.rx = h.x; h.ry = h.y; h.cmd = false; h.route = []; h.target = null;
       return;
     }
+    if (h.cmd) { if (this.heroGoTo(h.rx, h.ry, 2, dt)) h.cmd = false; return; }
     // choose a target
     let tgt = h.target && !h.target.dead && dist(h.target, h) < 60 ? h.target : null;
     if (!tgt && engagedEnemies.length) tgt = engagedEnemies.reduce((a, b) => dist(a, h) < dist(b, h) ? a : b);
@@ -367,14 +454,13 @@ export class Game {
     if (tgt) {
       if (Math.hypot(tgt.x - h.rx, tgt.y - h.ry) > HERO.leash + 30 && !tgt.engaged) { h.target = null; return; }
       if (Math.abs(tgt.x - h.x) > 0.5) h.dir = tgt.x > h.x ? 1 : -1;
-      if (dist(tgt, h) > HERO.reach) { moveTo(tgt.x - h.dir * 14, tgt.y, 2); return; }
-      h.atkT -= dt;
+      if (dist(tgt, h) > HERO.reach) { this.heroGoTo(tgt.x, tgt.y, HERO.reach - 4, dt); if (Math.abs(tgt.x - h.x) > 0.5) h.dir = tgt.x > h.x ? 1 : -1; return; }
       if (h.atkT <= 0) {
         h.atkT = HERO.rate; h.swing = 0.25;
         this.damage(tgt, HERO.dmg + (h.lvl - 1) * HERO.dmgLvl, false, 'hero');
         sfx.bonk(); this.burst(tgt.x, tgt.y - 12, 4, ['#ffffff', C.fireY], 50, 60, 2, 0.3);
       }
-    } else moveTo(h.rx, h.ry, 1);
+    } else this.heroGoTo(h.rx, h.ry, 2, dt);
   }
   heroXp(n: number) {
     const h = this.hero;
@@ -757,7 +843,7 @@ export class Game {
     this.intro = false;
     this.sel = null;
     if (this.build === k) { this.build = null; this.ghost = null; return; }
-    if (this.gold < TOWERS[k].levels[0].cost) { this.flashToast('Not enough gold'); sfx.error(); return; }
+    if (this.gold < TOWERS[k].levels[0].cost) { this.flashToast(`${TOWERS[k].name} costs ${TOWERS[k].levels[0].cost}. Need ${TOWERS[k].levels[0].cost - this.gold} more gold`); sfx.error(); return; }
     this.build = k; this.ghost = null;
     if (this.hoverTile && !this.touchMode) this.hover(this.hoverTile.x * TILE + 1, MAP_Y + this.hoverTile.y * TILE + 1);
   }
@@ -765,17 +851,23 @@ export class Game {
     if (this.build || this.sel) { this.build = null; this.sel = null; this.ghost = null; return true; }
     return false;
   }
-  key(k: string) {
+  key(k: string, repeat = false) {
     if (this.over) return;
+    if (this.intro) { this.intro = false; return; }
+    if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) { this.keys.add(k); return; }
+    if (repeat && k !== ' ') return;
     const i = '12345'.indexOf(k);
     if (i >= 0) { this.selectBuild(TOWER_ORDER[i]); return; }
-    if (k === ' ') { this.intro = false; this.startWave(); }
+    if (k === ' ') this.swing();
+    else if (k === 'enter' || k === 'n') this.startWave();
     else if (k === 'q' || k === 'e') this.stomp();
     else if (k === 'f') this.speed = this.speed === 1 ? 2 : 1;
     else if (k === 'u' && this.sel) this.upgrade(this.sel);
-    else if (k === 'Escape') { if (!this.cancel()) this.paused = !this.paused; }
+    else if (k === 'x' && this.sel) this.sell(this.sel);
+    else if (k === 'escape') { if (!this.cancel()) this.paused = !this.paused; }
     else if (k === 'p') this.paused = !this.paused;
   }
+  keyUp(k: string) { this.keys.delete(k); }
 
   // ================================================================ rendering
   render(ctx: CanvasRenderingContext2D) {
@@ -883,7 +975,11 @@ export class Game {
       ctx.globalAlpha = a; txt(ctx, 'Pick a tower below and build some defenses!', W / 2, BAR_Y - 20, 16, '#fff3a8', 'center'); ctx.globalAlpha = 1;
     } else if (this.wave < 0 && !this.intro && this.towers.length > 0 && !this.build && !this.sel) {
       const a = 0.6 + Math.sin(this.time * 20) * 0.4;
-      ctx.globalAlpha = a; txt(ctx, 'Ready? Bang the gong to start the raid! →', W - 280, BAR_Y - 20, 16, '#fff3a8', 'center'); ctx.globalAlpha = 1;
+      ctx.globalAlpha = a; txt(ctx, 'Ready? Press START (or Enter) to begin the raid! →', W - 280, BAR_Y - 20, 16, '#fff3a8', 'center'); ctx.globalAlpha = 1;
+    }
+    if (this.waitingForGong() && !this.build && !this.sel && !this.toast) {
+      const a = 0.6 + Math.sin(this.time * 6) * 0.4;
+      ctx.globalAlpha = a; txt(ctx, 'Wave cleared! Build and upgrade, then press NEXT WAVE when ready →', W - 380, BAR_Y - 20, 15, '#fff3a8', 'center'); ctx.globalAlpha = 1;
     }
     if (this.intro) this.drawIntro(ctx, ui);
     else if (this.paused) this.drawPause(ctx, ui);
@@ -1054,7 +1150,7 @@ export class Game {
     ctx.globalCompositeOperation = 'source-over';
   }
   drawBubble(ctx: CanvasRenderingContext2D, b: Bubble) {
-    ctx.font = `600 12px ${FONT}`;
+    ctx.font = `${fs(12)}px ${FONT}`;
     const w = Math.ceil(ctx.measureText(b.text).width) + 12, h = 18;
     let x = Math.round(b.x - w / 2), y = Math.round(b.y + b.oy - h);
     x = Math.max(4, Math.min(W - w - 4, x)); y = Math.max(MAP_Y + 2, y);
@@ -1084,7 +1180,7 @@ export class Game {
     txt(ctx, String(this.gold), 492, 14, 18, C.gold);
     drawSpr(ctx, ART.gem, 580, 14, { sx: 1.4, sy: 1.4 });
     txt(ctx, `${this.shinies}`, 594, 14, 18, this.shinies <= 5 ? '#ff7060' : '#9fe0ff');
-    if (this.countdown !== null) txt(ctx, `Next wave in ${Math.ceil(this.countdown)}`, 740, 14, 14, '#e8d8b8', 'center');
+    if (this.waitingForGong()) txt(ctx, 'Build up, then hit NEXT WAVE', 740, 14, 14, '#fff3a8', 'center');
     // mute + pause
     const mx = W - 70;
     panel(ctx, mx, 2, 30, 24, '#5e4028'); txt(ctx, this.app.muted() ? '×' : '♪', mx + 15, 14, 16, '#fff6e0', 'center');
@@ -1112,7 +1208,7 @@ export class Game {
         drawSpr(ctx, ART.towers[k][0], x + 22, y + bh - 2, { sx: 0.75, sy: 0.75 });
         if (k !== 'wall') drawSpr(ctx, k === 'shaman' ? ART.shaman : ART.goblin, x + 22 + CREW[k].x * 0.75, y + bh - 2 + CREW[k].y * 0.75, { sx: 0.75, sy: 0.75 });
         ctx.restore(); ctx.globalAlpha = 1;
-        txt(ctx, String(cost), x + w - 8, y + bh - 12, 14, afford ? C.gold : '#a08070', 'right');
+        txt(ctx, String(cost), x + w - 8, y + bh - 12, 15, afford ? C.gold : '#ff8a70', 'right');
         txt(ctx, String(i + 1), x + w - 9, y + 10, 10, '#c8b090', 'right');
         ui.area(x, y, w, bh, () => this.selectBuild(k));
       });
@@ -1126,8 +1222,8 @@ export class Game {
         lines.slice(0, 2).forEach((l, i) => txt(ctx, l, ix, y + 27 + i * 13, 12, '#e8d8b8', 'left', null));
         if (L.dmg) txt(ctx, `DMG ${L.dmg}  RNG ${L.range}`, ix + 160, y + 10, 11, '#c8b090');
       } else {
-        txt(ctx, this.touchMode ? 'Tap the map to move the Chief.' : 'Click the map to move the Chief.', ix, y + 14, 12, '#c8b090', 'left', null);
-        txt(ctx, 'Tap a tower to upgrade or sell it.', ix, y + 32, 12, '#c8b090', 'left', null);
+        txt(ctx, this.touchMode ? 'Tap the map to move the Chief.' : 'Move the Chief: click, or WASD.', ix, y + 14, 12, '#c8b090', 'left', null);
+        txt(ctx, this.touchMode ? 'Tap a tower to upgrade or sell it.' : 'Space: swing club   Q: stomp', ix, y + 32, 12, '#c8b090', 'left', null);
       }
     }
     // hero button
@@ -1159,9 +1255,9 @@ export class Game {
     // gong
     const can = this.canGong();
     let label = 'START', sub = 'the raid!';
-    if (this.wave >= 0) { label = can ? 'NEXT WAVE' : 'RAIDING...'; sub = can && this.countdown ? `+${Math.ceil(this.countdown)} gold` : can ? '' : `${this.queue.length} coming`; }
+    if (this.wave >= 0) { label = can ? 'NEXT WAVE' : 'RAIDING...'; sub = !can ? `${this.queue.length} coming` : this.enemies.length ? `early: +${this.earlyBonus()} gold` : `wave ${this.wave + 2} · Enter`; }
     if (this.wave === this.def.waves.length - 1) { label = 'FINAL WAVE'; sub = `${this.enemies.length + this.queue.length} left`; }
-    const pulse = can && this.wave < 0 ? Math.sin(this.time * 6) > 0 : false;
+    const pulse = (can && this.wave < 0) || this.waitingForGong() ? Math.sin(this.time * 6) > 0 : false;
     ui.button(ctx, 818, y, 136, bh, label, () => { this.intro = false; this.startWave(); }, { enabled: can, sub, color: pulse ? '#8a5a2a' : undefined });
   }
   drawSelPanel(ctx: CanvasRenderingContext2D, y: number, bh: number) {
@@ -1182,7 +1278,7 @@ export class Game {
     const next = def.levels[t.lvl + 1];
     if (next) {
       const ok = this.gold >= next.cost;
-      ui.button(ctx, 340, y + 2, 150, bh - 4, 'UPGRADE', () => this.upgrade(t), { enabled: true, color: ok ? '#3f7a2a' : '#4e443c', sub: `${next.cost} gold → ${next.name}`.slice(0, 26) });
+      ui.button(ctx, 340, y + 2, 150, bh - 4, `UPGRADE ${next.cost}`, () => this.upgrade(t), { enabled: true, color: ok ? '#3f7a2a' : '#4e443c', sub: ok ? next.name : `need ${next.cost - this.gold} more` });
     } else txt(ctx, 'MAX LEVEL', 415, y + bh / 2, 14, C.gold, 'center');
     ui.button(ctx, 496, y + 2, 84, bh - 4, 'SELL', () => this.sell(t), { sub: `+${Math.floor(t.spent * 0.7)}` });
     ui.button(ctx, 586, y + 2, 36, bh - 4, '×', () => { this.sel = null; }, { size: 20 });

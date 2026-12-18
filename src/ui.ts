@@ -1,10 +1,13 @@
 import { C } from './art';
 
-export const FONT = '"Pixelify Sans", monospace';
+export const FONT = '"Jersey 10", monospace';
+/** Jersey 10 runs small for its pixel size; scale so call sites can keep their sizes. */
+export const fs = (size: number) => Math.round(size * 1.38);
 
 export function txt(ctx: CanvasRenderingContext2D, s: string, x: number, y: number, size = 16, color = '#fff6e0',
   align: CanvasTextAlign = 'left', outline: string | null = C.out, weight = 500) {
-  ctx.font = `${weight} ${size}px ${FONT}`;
+  void weight;
+  ctx.font = `${fs(size)}px ${FONT}`;
   ctx.textAlign = align; ctx.textBaseline = 'middle';
   if (outline) {
     ctx.fillStyle = outline;
@@ -15,7 +18,7 @@ export function txt(ctx: CanvasRenderingContext2D, s: string, x: number, y: numb
 }
 
 export function wrap(ctx: CanvasRenderingContext2D, s: string, maxW: number, size: number) {
-  ctx.font = `500 ${size}px ${FONT}`;
+  ctx.font = `${fs(size)}px ${FONT}`;
   const words = s.split(' '); const lines: string[] = []; let cur = '';
   for (const w of words) { const t = cur ? cur + ' ' + w : w; if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t; }
   if (cur) lines.push(cur);

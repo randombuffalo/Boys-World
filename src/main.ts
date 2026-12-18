@@ -1,6 +1,4 @@
-import '@fontsource/pixelify-sans/latin-500.css';
-import '@fontsource/pixelify-sans/latin-600.css';
-import '@fontsource/pixelify-sans/latin-700.css';
+import '@fontsource/jersey-10/latin-400.css';
 import { W, H, MAP_Y } from './consts';
 import { LEVELS } from './levels';
 import { Grid } from './grid';
@@ -108,10 +106,11 @@ class App implements AppApi {
     if (this.scene === 'game' && this.game) this.game.tap(x, y, touch);
   }
   hover(x: number, y: number) { this.ui.hoverX = x; this.ui.hoverY = y; if (this.game && this.scene === 'game') this.game.hover(x, y); }
-  key(k: string) {
-    if (this.scene === 'game' && this.game) this.game.key(k);
-    else if (this.scene === 'title' && (k === ' ' || k === 'Enter')) this.scene = 'levels';
+  key(k: string, repeat = false) {
+    if (this.scene === 'game' && this.game) this.game.key(k, repeat);
+    else if (this.scene === 'title' && (k === ' ' || k === 'enter')) this.scene = 'levels';
   }
+  keyUp(k: string) { this.game?.keyUp(k); }
   rightClick() { if (this.game && this.scene === 'game') this.game.cancel(); }
 }
 
@@ -125,7 +124,7 @@ async function boot() {
     canvas.style.width = `${Math.floor(W * s)}px`; canvas.style.height = `${Math.floor(H * s)}px`;
   };
   fit(); window.addEventListener('resize', fit);
-  try { await Promise.race([document.fonts.load('500 16px "Pixelify Sans"'), new Promise(r => setTimeout(r, 1500))]); } catch { /* fallback font */ }
+  try { await Promise.race([document.fonts.load('22px "Jersey 10"'), new Promise(r => setTimeout(r, 1500))]); } catch { /* fallback font */ }
   buildArt();
   const app = new App(); app.init();
   (window as unknown as { app: App }).app = app;
@@ -138,7 +137,14 @@ async function boot() {
   });
   canvas.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') { const p = local(e); app.hover(p.x, p.y); } });
   canvas.addEventListener('contextmenu', e => e.preventDefault());
-  window.addEventListener('keydown', e => { initAudio(); if (e.key === ' ') e.preventDefault(); app.key(e.key); });
+  window.addEventListener('keydown', e => {
+    initAudio();
+    const k = e.key.toLowerCase();
+    if (k === ' ' || k.startsWith('arrow')) e.preventDefault();
+    app.key(k, e.repeat);
+  });
+  window.addEventListener('keyup', e => app.keyUp(e.key.toLowerCase()));
+  window.addEventListener('blur', () => app.game?.keys.clear());
   document.addEventListener('visibilitychange', () => { if (document.hidden && app.game && !app.game.over && !app.game.intro) app.game.paused = true; });
 
   let last = performance.now(), acc = 0;
