@@ -1,6 +1,6 @@
 import {
   W, H, COLS, ROWS, TILE, MAP_Y, BAR_Y, BAR_H, TOWERS, TOWER_ORDER, ENEMIES, HERO, START_SHINIES,
-  CHOP_HP_PER_TILE, REPAIR_FRACTION, MAX_CHOPPERS,
+  CHOP_HP_PER_TILE, REPAIR_FRACTION, MAX_CHOPPERS, STUMPLING,
   type TowerKind, type EnemyKind, type EnemyDef,
 } from './consts';
 import { LEVELS, type LevelDef } from './levels';
@@ -25,8 +25,14 @@ interface Enemy {
   kb: number; kbx: number; kby: number; prog: number; dead: boolean;
   carried: boolean; angry: boolean; entry: Pt; hop: number; horned: boolean; moving: boolean;
   chopping: Tower | null; wind: number;
+  /** A Stumpling this viking has stopped to fight. */
+  foe: Minion | null;
 }
 interface Tower { kind: TowerKind; lvl: number; tx: number; ty: number; x: number; y: number; cd: number; spent: number; anim: number; face: number; built: number; hp: number; maxHp: number; hurt: number; alerted: number; fixT: number }
+interface Minion {
+  den: Tower; x: number; y: number; hp: number; maxHp: number; dir: number; walkT: number; moving: boolean;
+  flash: number; swing: number; atkT: number; hop: number; wait: number; wx: number; wy: number; target: Enemy | null; dead: boolean;
+}
 interface Proj { kind: 'spear' | 'pot' | 'rock'; x: number; y: number; sx: number; sy: number; ex: number; ey: number; t: number; dur: number; target: Enemy | null; dmg: number; splash: number; knock: number; arc: number; pierce: boolean; ang: number }
 interface Part { x: number; y: number; vx: number; vy: number; life: number; max: number; color: string; size: number; grav: number; kind?: 'coin' | 'ring' | 'smoke' }
 interface FText { x: number; y: number; text: string; color: string; life: number; size: number }
@@ -49,6 +55,8 @@ const BARKS = {
   steal: ['Mine now!', 'Shiny!', 'Ha ha ha!', 'Ooh, sparkly!'],
   die: ['Oof!', 'Ow.', 'Tell mum...', 'Valhalla, here I—', 'Not fair!', 'Ouchie.'],
   goblin: ['hehehe', 'heh heh!', 'hehe!', 'kekeke', 'hee hee!'],
+  stump: ['Hrrrm!', 'Hrm hrm!', 'Get off our lawn!', 'Bonk!'],
+  stumped: ['Ow! A stick!', 'Get it off me!', 'Is that a TREE?!', 'Shoo, shrub!', 'Angry firewood!'],
   chief: ['Me smash!', 'Bonk time!', 'Shinies is OURS!', 'Hehehe!', 'Go home, beardies!'],
   hey: ['HEY!', 'Our shinies!', 'Give it back!'],
 };
@@ -60,14 +68,14 @@ const tileCx = (tx: number) => tx * TILE + TILE / 2;
 const tileCy = (ty: number) => MAP_Y + ty * TILE + TILE / 2;
 
 const CREW: Record<TowerKind, { x: number; y: number }> = {
-  wall: { x: 0, y: 0 }, spear: { x: 0, y: -27 }, fire: { x: -12, y: -1 }, shaman: { x: 11, y: 0 }, rock: { x: 0, y: -18 },
+  wall: { x: 0, y: 0 }, spear: { x: 0, y: -27 }, fire: { x: -12, y: -1 }, shaman: { x: 11, y: 0 }, rock: { x: 0, y: -18 }, den: { x: 0, y: -16 },
 };
 
 export class Game {
   def: LevelDef; grid: Grid; bg: HTMLCanvasElement;
   gold: number; shinies = START_SHINIES;
   wave = -1; cleared = -1; waveTime = 0; queue: QItem[] = []; spawnRot = 0;
-  enemies: Enemy[] = []; towers: Tower[] = []; projs: Proj[] = []; parts: Part[] = []; texts: FText[] = [];
+  enemies: Enemy[] = []; towers: Tower[] = []; minions: Minion[] = []; projs: Proj[] = []; parts: Part[] = []; texts: FText[] = [];
   bubbles: Bubble[] = []; corpses: Corpse[] = []; zaps: Zap[] = []; rings: Ring[] = []; boats: Boat[] = []; lights: Light[] = [];
   hero = {
     x: 0, y: 0, hp: HERO.hp, maxHp: HERO.hp, lvl: 1, xp: 0, alive: true, respawn: 0, atkT: 0, swing: 0,
@@ -203,7 +211,7 @@ export class Game {
       kind, def, frames, x, y, hp, maxHp: hp, armor: def.armor, dir: 1, walkT: Math.random() * 4, flash: 0, stun: 0, slowF: 1, slowBark: false,
       engaged: false, atkT: def.atkRate, swing: 0, lx: (Math.random() - 0.5) * 9, ly: (Math.random() - 0.5) * 7,
       kb: 0, kbx: 0, kby: 0, prog: 999, dead: false, carried: kind === 'jarl', angry: false, entry: tile, hop: at ? 0.45 : 0,
-      horned: kind === 'raider' || kind === 'shield' || kind === 'mead', moving: true, chopping: null, wind: 0,
+      horned: kind === 'raider' || kind === 'shield' || kind === 'mead', moving: true, chopping: null, wind: 0, foe: null,
     };
     this.enemies.push(e);
     if (kind === 'jarl') { this.bubble('WHERE ARE MY SHINIES?!', e, x, y, -64, false, 2.5); sfx.jarlRoar(); this.shake = 6; }
@@ -280,11 +288,13 @@ export class Game {
     if (this.gold < cost) { this.flashToast(`Need ${cost - this.gold} more gold to upgrade`); sfx.error(); return; }
     this.gold -= cost; t.spent += cost; t.lvl++; t.built = 0.25;
     const nm = lv[t.lvl].hp; t.hp += nm - t.maxHp; t.maxHp = nm; this.flowDirty = true;
+    for (const m of this.minions) if (m.den === t) { m.maxHp = lv[t.lvl].minionHp ?? m.maxHp; m.hp = m.maxHp; }
     sfx.upgrade(); sfx.chuckle(1.1);
     this.burst(t.x, t.y - 20, 16, [C.gold, C.goldL, '#ffffff'], 70, 60, 3, 0.7);
     this.bubble(pick(['hehehe!', 'Ooh, fancy!', 'Pointy!', 'More bonk!']), null, t.x, t.y - 48, 0, true, 1.2);
   }
   sell(t: Tower) {
+    for (const m of this.minions) if (m.den === t) { m.dead = true; this.burst(m.x, m.y - 6, 6, [C.bark, C.g1], 40, 60, 2, 0.4); }
     const refund = this.sellValue(t);
     this.gold += refund; this.addText(t.x, t.y - 20, `+${refund}`, C.gold);
     this.towers = this.towers.filter(o => o !== t);
@@ -352,7 +362,8 @@ export class Game {
     else if (Math.random() < 0.12) this.bark(e, BARKS.chop, 1);
     if (t.kind !== 'wall' && this.time - t.alerted > 8) {
       t.alerted = this.time;
-      this.bubble(pick(BARKS.ouch), null, t.x + CREW[t.kind].x, t.y + CREW[t.kind].y - 40, 0, true, 1.4); sfx.goblinHey();
+      if (t.kind === 'den') { this.bubble('HRRRM!', null, t.x, t.y - 48, 0, true, 1.2); sfx.hrrm(); }
+      else { this.bubble(pick(BARKS.ouch), null, t.x + CREW[t.kind].x, t.y + CREW[t.kind].y - 40, 0, true, 1.4); sfx.goblinHey(); }
     }
     if (t.hp <= 0) this.destroyTower(t);
   }
@@ -364,7 +375,8 @@ export class Game {
     this.burst(t.x, t.y - 12, 26, t.kind === 'wall' && t.lvl === 2 ? [C.rock, C.rockL, C.rockD] : [C.wood, C.woodL, C.woodD, '#806040'], 110, 200, 4, 0.8);
     this.addText(t.x, t.y - 30, 'CRASH!', '#ffb0a0', 16);
     this.bubble(pick(BARKS.wreck), null, t.x, t.y - 44, 0, false, 1.4);
-    if (t.kind !== 'wall') {
+    for (const m of this.minions) if (m.den === t) this.killMinion(m);
+    if (t.kind !== 'wall' && t.kind !== 'den') {
       this.corpses.push({ spr: t.kind === 'shaman' ? ART.shaman : ART.goblin, x: t.x, y: t.y - 20, vx: (Math.random() - 0.5) * 100, vy: -260, rot: 0, vr: 10, ground: t.y + 2, life: 1.6, flip: false, bounced: false });
       sfx.goblinOw();
     }
@@ -683,6 +695,18 @@ export class Game {
         return;
       }
     }
+    // stopped by a Stumpling (the Jarl just shrugs them off)
+    if (e.foe) {
+      const m = e.foe;
+      if (m.dead || dist(e, m) > 26 || e.kind === 'jarl') e.foe = null;
+      else {
+        e.moving = false;
+        if (Math.abs(m.x - e.x) > 1) e.dir = m.x > e.x ? 1 : -1;
+        e.atkT -= dt;
+        if (e.atkT <= 0) { e.atkT = e.def.atkRate; e.swing = 0.25; this.hurtMinion(m, e.def.dmg); }
+        return;
+      }
+    }
     // walk
     let sp = e.def.speed * e.slowF;
     if (e.kind === 'berserker') sp *= 1 + (1 - e.hp / e.maxHp) * 1.3;
@@ -740,6 +764,87 @@ export class Game {
     }
   }
 
+  // ================================================================ stumplings
+  spawnMinion(t: Tower) {
+    const L = this.levelStat(t);
+    const m: Minion = {
+      den: t, x: t.x + (Math.random() - 0.5) * 6, y: t.y + 2, hp: L.minionHp ?? 45, maxHp: L.minionHp ?? 45, dir: Math.random() < 0.5 ? -1 : 1,
+      walkT: 0, moving: false, flash: 0, swing: 0, atkT: 0.5, hop: 0.4, wait: 0.3, wx: t.x, wy: t.y + 8, target: null, dead: false,
+    };
+    this.minions.push(m);
+    sfx.sprout(); if (Math.random() < 0.3) sfx.hrrm();
+    this.burst(m.x, m.y, 6, [C.bark, C.barkL, C.g1], 40, 80, 2, 0.4);
+  }
+  hurtMinion(m: Minion, n: number) {
+    m.hp -= n; m.flash = 0.1; sfx.tok();
+    if (m.hp <= 0) this.killMinion(m);
+  }
+  killMinion(m: Minion) {
+    if (m.dead) return;
+    m.dead = true; sfx.crunch();
+    this.burst(m.x, m.y - 8, 12, [C.bark, C.barkD, C.barkL, C.g1, C.g3], 70, 160, 3, 0.6);
+    this.parts.push({ x: m.x, y: m.y - 10, vx: 0, vy: -20, life: 0.5, max: 0.5, color: C.glow, size: 3, grav: 0 });
+  }
+  /** Stumplings wander around their den and swarm vikings that come close. */
+  updateMinions(dt: number) {
+    const groundOk = (x: number, y: number) => { const t = this.tileOf(x, y - 3); return this.grid.baseWalk(t.x, t.y) || !!this.grid.occ[t.y * COLS + t.x]; };
+    const move = (m: Minion, tx: number, ty: number, stop: number) => {
+      const dx = tx - m.x, dy = ty - m.y, d = Math.hypot(dx, dy);
+      if (d <= stop) { m.moving = false; return true; }
+      const s = Math.min(d - stop, STUMPLING.speed * dt);
+      const nx = m.x + dx / d * s, ny = m.y + dy / d * s;
+      if (groundOk(nx, m.y)) m.x = nx;
+      if (groundOk(m.x, ny)) m.y = ny;
+      if (Math.abs(dx) > 0.5) m.dir = dx > 0 ? 1 : -1;
+      m.walkT += dt * 9; m.moving = true; return false;
+    };
+    const attackers = new Map<Enemy, number>();
+    for (const m of this.minions) if (!m.dead && m.target) attackers.set(m.target, (attackers.get(m.target) ?? 0) + 1);
+    for (const m of this.minions) {
+      if (m.dead) continue;
+      m.flash -= dt; m.swing -= dt; m.atkT -= dt;
+      if (m.hop > 0) { m.hop -= dt; continue; }
+      const den = m.den, L = this.levelStat(den);
+      const R = L.range * TILE, dcx = den.x, dcy = den.y;
+      const tg = m.target;
+      if (tg && (tg.dead || tg.hop > 0 || Math.hypot(tg.x - dcx, tg.y - dcy) > R + 24)) { m.target = null; attackers.set(tg, Math.max(0, (attackers.get(tg) ?? 1) - 1)); }
+      if (!m.target) {
+        let best: Enemy | null = null, bd = Infinity;
+        for (const e of this.enemies) {
+          if (e.dead || e.hop > 0 || Math.hypot(e.x - dcx, e.y - dcy) > R) continue;
+          const crowd = attackers.get(e) ?? 0;
+          if (crowd >= STUMPLING.perViking) continue; // already has a full crew of Stumplings
+          const d = dist(e, m) + crowd * 40 + (e.foe ? 30 : 0); // prefer vikings nobody is holding yet
+          if (d < bd) { bd = d; best = e; }
+        }
+        if (best) { m.target = best; attackers.set(best, (attackers.get(best) ?? 0) + 1); if (Math.random() < 0.15) this.bubble(pick(BARKS.stump), m, m.x, m.y, -30, true, 0.9); }
+      }
+      if (m.target) {
+        const e = m.target;
+        if (!move(m, e.x - Math.sign(e.x - m.x || 1) * 8, e.y, STUMPLING.reach - 8)) continue;
+        if (Math.abs(e.x - m.x) > 0.5) m.dir = e.x > m.x ? 1 : -1;
+        // jump on it: the viking stops to deal with us (unless busy with the Chief, or it's the Jarl)
+        if (!e.foe && !e.engaged && e.kind !== 'jarl') { e.foe = m; if (Math.random() < 0.3) this.bark(e, BARKS.stumped, 1); }
+        if (m.atkT <= 0) {
+          m.atkT = STUMPLING.atkRate; m.swing = 0.2;
+          this.damage(e, L.dmg, true, 'tower'); sfx.tok(); // twig claws find the gaps in armor
+          this.burst(e.x, e.y - 12, 3, [C.barkL, '#ffffff'], 40, 60, 2, 0.25);
+        }
+      } else {
+        // patrol: wander between spots around the den
+        if (m.wait > 0) { m.wait -= dt; m.moving = false; continue; }
+        if (move(m, m.wx, m.wy, 2)) {
+          m.wait = 0.4 + Math.random() * 1.4;
+          for (let i = 0; i < 8; i++) {
+            const a = Math.random() * Math.PI * 2, r = R * (0.3 + Math.random() * 0.45);
+            const x = dcx + Math.cos(a) * r, y = dcy + 4 + Math.sin(a) * r * 0.8;
+            if (groundOk(x, y)) { m.wx = x; m.wy = y; break; }
+          }
+        }
+      }
+    }
+    this.minions = this.minions.filter(m => !m.dead);
+  }
   /** The Jarl's telegraphed slam: raise the axe, then smash. Damage lands on the slam, so the Chief can dodge. */
   jarlAttack(e: Enemy, dt: number) {
     const h = this.hero;
@@ -775,6 +880,14 @@ export class Game {
       const L = this.levelStat(t);
       const cx = t.x, cy = t.y - 13;
       const range = this.rangeOf(t.kind, t.lvl, cx, cy);
+      if (t.kind === 'den') {
+        const alive = this.minions.filter(m => m.den === t && !m.dead).length;
+        if (alive < (L.minions ?? 3)) {
+          t.cd -= dt;
+          if (t.cd <= 0) { t.cd = L.rate; this.spawnMinion(t); }
+        } else t.cd = Math.max(t.cd, 0.6);
+        continue;
+      }
       if (t.kind === 'shaman') {
         for (const e of this.enemies) {
           if (e.hop > 0 || Math.hypot(e.x - cx, e.y - 6 - cy) > range) continue;
@@ -946,6 +1059,7 @@ export class Game {
     this.updateTowers(dt);
     for (const e of this.enemies) if (!e.dead) this.updateEnemy(e, dt);
     this.updateHero(dt);
+    this.updateMinions(dt);
     this.updateProjs(dt);
     this.enemies = this.enemies.filter(e => !e.dead);
     this.updateFx(dt);
@@ -967,7 +1081,7 @@ export class Game {
     if (this.wave === this.def.waves.length - 1 && this.queue.length === 0 && this.enemies.length === 0 && !this.over) this.finish('win');
   }
   chuckleNow(big: boolean) {
-    const ts = this.towers.filter(t => t.kind !== 'wall');
+    const ts = this.towers.filter(t => t.kind !== 'wall' && t.kind !== 'den');
     if (!ts.length) return;
     const t = pick(ts);
     this.bubble(big ? pick(['HEHEHEHE!', 'kekekeke!', 'hehe, bonk!']) : pick(BARKS.goblin), null, t.x + CREW[t.kind].x, t.y + CREW[t.kind].y - 40, 0, true, 1.3);
@@ -1038,7 +1152,7 @@ export class Game {
     if (this.intro) { this.intro = false; return; }
     if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) { this.keys.add(k); return; }
     if (repeat && k !== ' ') return;
-    const i = '12345'.indexOf(k);
+    const i = '123456'.indexOf(k);
     if (i >= 0) { this.selectBuild(TOWER_ORDER[i]); return; }
     if (k === ' ') this.swing();
     else if (k === 'enter' || k === 'n') this.startWave();
@@ -1091,6 +1205,7 @@ export class Game {
     list.push({ y: this.camp.y + 10, f: () => this.drawCamp(ctx) });
     for (const t of this.towers) list.push({ y: t.y, f: () => this.drawTower(ctx, t) });
     for (const e of this.enemies) list.push({ y: e.y, f: () => this.drawEnemy(ctx, e) });
+    for (const m of this.minions) list.push({ y: m.y, f: () => this.drawMinion(ctx, m) });
     if (h.alive) list.push({ y: h.y, f: () => this.drawHero(ctx) });
     for (const b of this.boats) list.push({ y: b.y - 40, f: () => drawSpr(ctx, ART.longboat, b.x, b.y + Math.sin(this.time * 3) * 1.5) });
     list.sort((a, b) => a.y - b.y);
@@ -1247,6 +1362,16 @@ export class Game {
     }
     if (this.sel === t) { ctx.strokeStyle = '#fff3a8'; ctx.lineWidth = 2; ctx.strokeRect(t.tx * TILE + 1, MAP_Y + t.ty * TILE + 1, TILE - 2, TILE - 2); }
     if (t.kind === 'wall') return;
+    if (t.kind === 'den') {
+      const gx = t.x, gy = t.y - 18;
+      ctx.globalCompositeOperation = 'lighter';
+      const a = 0.3 + 0.15 * Math.sin(this.time * 2.5 + t.tx);
+      const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, 18);
+      g.addColorStop(0, `rgba(127,231,255,${a})`); g.addColorStop(1, 'rgba(127,231,255,0)');
+      ctx.fillStyle = g; ctx.fillRect(gx - 18, gy - 18, 36, 36);
+      ctx.globalCompositeOperation = 'source-over';
+      return;
+    }
     const c = CREW[t.kind];
     const throwing = t.anim > 0;
     const bob = throwing ? -2 : Math.round(Math.sin(this.time * 3 + t.tx) * 0.8);
@@ -1304,6 +1429,28 @@ export class Game {
     drawSpr(ctx, ART.jarlSit, e.x + a.lunge * 0.5, e.y - 30 + bobAll, { flip: e.dir < 0, flash, rot: a.lean });
     this.drawJarlAxe(ctx, e, e.x + a.lunge * 0.5 - e.dir * 12 + a.ox * 0.6, e.y - 52 + bobAll + a.oy * 0.6, a.axe);
     for (let i = 2; i < 4; i++) drawSpr(ctx, fr[e.moving ? 1 + ((step + i) % 2) : 0], e.x + off[i][0], e.y + off[i][1], { flip: e.dir < 0, flash });
+  }
+  drawMinion(ctx: CanvasRenderingContext2D, m: Minion) {
+    const pop = m.hop > 0 ? 1 - m.hop / 0.4 : 1;
+    this.drawShadow(ctx, m.x, m.y, 7 * pop);
+    const fr = m.swing > 0 ? 3 : m.moving ? 1 + (Math.floor(m.walkT) % 2) : 0;
+    const bob = m.moving ? -Math.abs(Math.sin(m.walkT * Math.PI)) * 1.5 : 0;
+    const lunge = m.swing > 0 ? m.dir * 4 : 0;
+    drawSpr(ctx, ART.stumpling[fr], m.x + lunge, m.y + bob + (1 - pop) * 10, { flip: m.dir < 0, flash: m.flash > 0, sy: pop, sx: 0.8 + 0.2 * pop });
+    // eye glow
+    const gx = m.x + lunge + m.dir * 3, gy = m.y + bob - 17;
+    ctx.globalCompositeOperation = 'lighter';
+    const a = 0.25 + 0.12 * Math.sin(this.time * 4 + m.x);
+    const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, 9);
+    g.addColorStop(0, `rgba(127,231,255,${a})`); g.addColorStop(1, 'rgba(127,231,255,0)');
+    ctx.fillStyle = g; ctx.fillRect(gx - 9, gy - 9, 18, 18);
+    ctx.globalCompositeOperation = 'source-over';
+    if (m.hp < m.maxHp) {
+      const bw = 12, bx = Math.round(m.x - bw / 2), by = Math.round(m.y - 36);
+      ctx.fillStyle = C.out; ctx.fillRect(bx - 1, by - 1, bw + 2, 4);
+      ctx.fillStyle = '#1a3040'; ctx.fillRect(bx, by, bw, 2);
+      ctx.fillStyle = C.glow; ctx.fillRect(bx, by, Math.ceil(bw * Math.max(0, m.hp / m.maxHp)), 2);
+    }
   }
   /** Jarl attack pose: axe angle, body lean and forward lunge for the wind-up and slam. */
   jarlPose(e: Enemy) {
@@ -1422,7 +1569,7 @@ export class Game {
     if (this.sel && !this.over) this.drawSelPanel(ctx, y, bh);
     else {
       TOWER_ORDER.forEach((k, i) => {
-        const x = 6 + i * 74, w = 70;
+        const x = 6 + i * 63, w = 60;
         const def = TOWERS[k], cost = def.levels[0].cost;
         const afford = this.gold >= cost;
         const active = this.build === k;
@@ -1430,8 +1577,8 @@ export class Game {
           panel(ctx, x, y, w, bh, '#2e241c', '#1a100a', '#3e342c');
           ctx.globalAlpha = 0.25; drawSpr(ctx, ART.towers[k][0], x + 22, y + bh - 2, { sx: 0.75, sy: 0.75 }); ctx.globalAlpha = 1;
           // padlock
-          ctx.fillStyle = '#8a8078'; ctx.fillRect(x + 44, y + 14, 14, 11); ctx.fillStyle = '#2e241c'; ctx.fillRect(x + 50, y + 18, 2, 4);
-          ctx.strokeStyle = '#8a8078'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x + 51, y + 14, 4, Math.PI, 0); ctx.stroke();
+          ctx.fillStyle = '#8a8078'; ctx.fillRect(x + 38, y + 14, 14, 11); ctx.fillStyle = '#2e241c'; ctx.fillRect(x + 44, y + 18, 2, 4);
+          ctx.strokeStyle = '#8a8078'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x + 45, y + 14, 4, Math.PI, 0); ctx.stroke();
           txt(ctx, `Lvl ${this.unlockLevel(k)}`, x + w - 8, y + bh - 12, 12, '#8a8078', 'right');
           ui.area(x, y, w, bh, () => this.selectBuild(k));
           return;
@@ -1440,7 +1587,8 @@ export class Game {
         ctx.save(); ctx.beginPath(); ctx.rect(x + 3, y + 3, w - 6, bh - 6); ctx.clip();
         ctx.globalAlpha = afford ? 1 : 0.45;
         drawSpr(ctx, ART.towers[k][0], x + 22, y + bh - 2, { sx: 0.75, sy: 0.75 });
-        if (k !== 'wall') drawSpr(ctx, k === 'shaman' ? ART.shaman : ART.goblin, x + 22 + CREW[k].x * 0.75, y + bh - 2 + CREW[k].y * 0.75, { sx: 0.75, sy: 0.75 });
+        if (k !== 'wall' && k !== 'den') drawSpr(ctx, k === 'shaman' ? ART.shaman : ART.goblin, x + 22 + CREW[k].x * 0.75, y + bh - 2 + CREW[k].y * 0.75, { sx: 0.75, sy: 0.75 });
+        if (k === 'den') drawSpr(ctx, ART.stumpling[0], x + 40, y + bh - 4, { sx: 0.7, sy: 0.7 });
         ctx.restore(); ctx.globalAlpha = 1;
         txt(ctx, String(cost), x + w - 8, y + bh - 12, 15, afford ? C.gold : '#ff8a70', 'right');
         txt(ctx, String(i + 1), x + w - 9, y + 10, 10, '#c8b090', 'right');
@@ -1448,18 +1596,18 @@ export class Game {
       });
       // info text
       const k = this.build;
-      const ix = 382;
+      const ix = 388;
       if (k) {
         const d = TOWERS[k], L = d.levels[0];
         txt(ctx, d.name, ix, y + 10, 15, '#fff3a8');
-        const lines = wrap(ctx, d.blurb, 240, 12);
+        const lines = wrap(ctx, d.blurb, 236, 12);
         lines.slice(0, 2).forEach((l, i) => txt(ctx, l, ix, y + 27 + i * 13, 12, '#e8d8b8', 'left', null));
-        if (L.dmg) txt(ctx, `DMG ${L.dmg}  RNG ${L.range}`, ix + 160, y + 10, 11, '#c8b090');
+        if (L.dmg && k !== 'den') txt(ctx, `DMG ${L.dmg}  RNG ${L.range}`, ix + 160, y + 10, 11, '#c8b090');
       } else {
         const dmg = this.damagedTowers().length;
         if (dmg) {
           const c = this.repairAllCost();
-          ui.button(ctx, ix, y, 250, bh, `REPAIR ALL  ${c}`, () => this.repairAll(), { color: this.gold >= c ? '#2f6a8a' : '#4e443c', sub: `${dmg} damaged${this.touchMode ? '' : '  ·  R'}`, size: 15 });
+          ui.button(ctx, ix, y, 244, bh, `REPAIR ALL  ${c}`, () => this.repairAll(), { color: this.gold >= c ? '#2f6a8a' : '#4e443c', sub: `${dmg} damaged${this.touchMode ? '' : '  ·  R'}`, size: 15 });
         } else {
         txt(ctx, this.touchMode ? 'Tap the map to move the Chief.' : 'Move the Chief: click, or WASD.', ix, y + 14, 12, '#c8b090', 'left', null);
         txt(ctx, this.touchMode ? 'Tap a tower to upgrade or sell it.' : 'Space: swing club   Q: stomp', ix, y + 32, 12, '#c8b090', 'left', null);
@@ -1516,7 +1664,8 @@ export class Game {
     txt(ctx, `${Math.ceil(t.hp)}/${t.maxHp}`, 202, y + 28, 11, '#e8d8b8');
     let stats = '';
     if (t.kind === 'wall') stats = L.thorns ? `Thorns: ${L.thorns} dmg per chop` : 'Upgrade for spikes!';
-    else {
+    else if (t.kind === 'den') stats = `${L.minions} Stumplings  HP ${L.minionHp}  DMG ${L.dmg}  regrow ${L.rate}s`;
+    if (t.kind !== 'wall' && t.kind !== 'den') {
       stats = `DMG ${L.dmg}  RNG ${L.range}  ${(1 / L.rate).toFixed(1)}/s`;
       if (L.splash) stats += '  SPLASH';
       if (L.slow) stats += `  SLOW ${Math.round(L.slow * 100)}%`;
@@ -1548,7 +1697,8 @@ export class Game {
     if (nt) {
       panel(ctx, x + 70, yy - 18, w - 140, 62, '#3f6a2a', '#1a2a10', '#6fae3a');
       drawSpr(ctx, ART.towers[nt][0], x + 110, yy + 40, { sx: 0.9, sy: 0.9 });
-      if (nt !== 'wall') drawSpr(ctx, nt === 'shaman' ? ART.shaman : ART.goblin, x + 110 + CREW[nt].x * 0.9, yy + 40 + CREW[nt].y * 0.9, { sx: 0.9, sy: 0.9 });
+      if (nt === 'den') drawSpr(ctx, ART.stumpling[0], x + 132, yy + 40, { sx: 0.9, sy: 0.9 });
+      else if (nt !== 'wall') drawSpr(ctx, nt === 'shaman' ? ART.shaman : ART.goblin, x + 110 + CREW[nt].x * 0.9, yy + 40 + CREW[nt].y * 0.9, { sx: 0.9, sy: 0.9 });
       txt(ctx, `NEW TOWER: ${TOWERS[nt].name}!`, x + 150, yy - 2, 17, '#fff3a8');
       txt(ctx, TOWERS[nt].blurb, x + 150, yy + 20, 13, '#e8ffd0', 'left', null);
       yy += 70;

@@ -164,6 +164,11 @@ export const sfx = {
   clank() { if (!ok('clank', 80)) return; const t = ac!.currentTime; tone('triangle', 1500, 1400, t, 0.18, 0.1); tone('triangle', 2230, 2100, t, 0.12, 0.06); },
   splat() { if (!ok('splat', 200)) return; noise(ac!.currentTime, 0.14, 0.18, 'bandpass', 500, 180, 2); },
   stomp() { if (!ok('stomp', 200)) return; const t = ac!.currentTime; tone('sine', 90, 30, t, 0.5, 0.6); noise(t, 0.35, 0.35, 'lowpass', 900, 80); },
+  // Stumplings
+  sprout() { if (!ok('sprout', 120)) return; const t = ac!.currentTime; tone('sine', 280, 900, t, 0.12, 0.18); noise(t, 0.06, 0.08, 'bandpass', 1800, 2600, 3); },
+  tok() { if (!ok('tok', 70)) return; const t = ac!.currentTime; noise(t, 0.05, 0.22, 'bandpass', 900, 700, 5); tone('triangle', 320, 210, t, 0.06, 0.12); },
+  crunch() { if (!ok('crunch', 120)) return; const t = ac!.currentTime; noise(t, 0.18, 0.3, 'bandpass', 1400, 500, 2); tone('triangle', 180, 90, t, 0.12, 0.15); },
+  hrrm() { if (!ok('hrrm', 700)) return; const t = ac!.currentTime; syl(t, 230, 190, 0.22, V.oo, 0.32, 0.04); },
   gong() {
     if (!ok('gong', 500)) return; const t = ac!.currentTime;
     [[98, 0.25, 2.6], [147.5, 0.16, 2.1], [211, 0.12, 1.6], [271, 0.08, 1.3], [349, 0.05, 1]].forEach(([f, v, d]) => tone('sine', f, f * 0.995, t, d, v));

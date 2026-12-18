@@ -16,6 +16,7 @@ export const C = {
   fire: '#ff9b30', fireY: '#ffe066', fireR: '#e2452b', iron: '#3a3a40', ironL: '#5a5a64',
   purple: '#8e5cc2', bone: '#ece4cf', boneD: '#bdb29a', fur: '#7a5236', furL: '#a7774f', red: '#b83a3a', redD: '#86282b',
   leather: '#8a5a32', cloth: '#d8cfb8',
+  bark: '#8d8a84', barkD: '#64615c', barkL: '#b3afa7', glow: '#7fe7ff', glowL: '#e6fdff', hollow: '#18232c',
 };
 const TUNICS = ['#3d6fb6', '#b53a3a', '#3f8a5a', '#c28a2c'];
 const BEARDS = ['#e8a33c', '#c2562a', '#8a5a2b', '#f3d27a'];
@@ -326,6 +327,25 @@ function towerBase(kind: string, lvl: number): Sprite {
         decorate(p, lvl, 16, 12, 10, -1 + 1);
         break;
       }
+      case 'den': {
+        // old grey stump with a glowing hollow
+        p.ell(10, 24, 9, 2.5, C.barkD);
+        p.line(3, 22, 0, 25, C.barkD); p.line(17, 22, 19, 25, C.barkD); p.line(7, 23, 5, 26, C.barkD); p.line(13, 23, 15, 26, C.barkD);
+        p.rect(3, 9, 14, 15, C.bark); p.rect(3, 9, 1, 15, C.barkL); p.rect(16, 9, 1, 15, C.barkD);
+        for (const bx of [6, 9, 13]) for (let by = 10; by < 23; by += 3) { p.px(bx, by, C.barkD); p.px(bx, by + 1, C.barkD); }
+        p.ell(10, 9, 7, 2, C.barkL); p.ell(10, 9, 4.5, 1.2, C.bark); p.ell(10, 9, 2, 0.6, C.barkL); p.px(10, 9, C.barkD);
+        p.ell(10, 17, 3.5, 4.5, C.hollow); p.ell(10, 18, 2, 3, '#2f86a8'); p.ell(10, 18.5, 1, 1.8, C.glow); p.px(10, 18, C.glowL);
+        p.rect(3, 10, 3, 2, C.moss); p.px(4, 12, C.moss); p.rect(14, 13, 3, 2, C.moss); p.px(15, 15, C.moss); p.rect(8, 8, 3, 1, C.moss);
+        if (lvl >= 1) { // glowing mushrooms
+          p.px(4, 22, C.glowL); p.rect(3, 21, 3, 1, C.glow); p.px(16, 20, C.glowL); p.rect(15, 19, 3, 1, C.glow);
+        }
+        if (lvl >= 2) { // a sapling sprouting from the top
+          p.line(12, 8, 13, 2, C.woodD); p.rect(11, 0, 4, 2, C.g1); p.px(15, 1, C.g3); p.px(10, 1, C.g2); p.px(13, -1, C.g1);
+          p.px(7, 6, C.g2); p.px(6, 5, C.g1);
+        }
+        decorate(p, lvl, 17, 0, 6, 5);
+        break;
+      }
       case 'rock': {
         p.ell(10, 21, 9, 5, C.rockD); p.ell(9, 20, 8, 4.5, C.rock);
         p.disc(5, 19, 3, C.rock); p.disc(14, 18, 3.5, C.rock); p.disc(10, 16, 3, C.rock);
@@ -334,6 +354,28 @@ function towerBase(kind: string, lvl: number): Sprite {
         break;
       }
     }
+  });
+}
+
+/** Stumpling: little grey tree creature with glowing blue eyes. frame 0 idle, 1-2 walk, 3 attack. */
+function stumpling(frame: number): Sprite {
+  return mk(16, 17, 8, 16, p => {
+    const lu = frame === 1 ? 1 : 0, ru = frame === 2 ? 1 : 0;
+    // legs + root feet
+    p.rect(5, 13 - lu, 2, 2, C.bark); p.rect(9, 13 - ru, 2, 2, C.bark);
+    p.rect(4, 15 - lu, 3, 1, C.barkD); p.rect(9, 15 - ru, 3, 1, C.barkD);
+    // stumpy body
+    p.rect(4, 5, 8, 9, C.bark); p.rect(5, 4, 6, 1, C.bark); p.rect(4, 5, 1, 8, C.barkL); p.rect(11, 6, 1, 7, C.barkD);
+    for (const [x, y] of [[6, 11], [6, 12], [10, 5], [10, 6], [9, 11], [9, 12]]) p.px(x, y, C.barkD);
+    p.px(6, 4, C.barkL); p.px(9, 4, C.barkL);
+    // glowing eyes (looking right) + knot mouth
+    p.rect(6, 7, 2, 2, C.glow); p.rect(9, 7, 2, 2, C.glow); p.px(7, 7, C.glowL); p.px(10, 7, C.glowL);
+    p.px(8, 10, C.barkD); p.px(9, 10, C.barkD);
+    // twig arms
+    if (frame === 3) { p.line(12, 7, 14, 3, C.barkD); p.px(15, 2, C.barkD); p.px(13, 2, C.barkD); p.line(3, 7, 1, 4, C.barkD); }
+    else { p.line(3, 8, 1, 11, C.barkD); p.px(0, 12, C.barkD); p.line(12, 8, 14, 11, C.barkD); p.px(15, 12, C.barkD); }
+    // leaf sprout
+    p.px(8, 3, C.g2); p.px(8, 2, C.g2); p.px(7, 1, C.g1); p.px(6, 1, C.g1); p.px(9, 1, C.g3); p.px(10, 0, C.g1);
   });
 }
 
@@ -445,7 +487,7 @@ export interface Art {
   raider: Sprite[][]; scout: Sprite[]; shield: Sprite[][]; berserker: Sprite[][]; mead: Sprite[];
   jarlWalk: Sprite[]; jarlSit: Sprite; jarlShield: Sprite;
   goblin: Sprite; goblinThrow: Sprite; goblinWalk: Sprite[]; shaman: Sprite; shamanCast: Sprite;
-  chief: Sprite[]; club: Sprite; axe: Sprite;
+  chief: Sprite[]; club: Sprite; axe: Sprite; stumpling: Sprite[];
   towers: Record<string, Sprite[]>;
   hut: Sprite; piles: Sprite[]; longboat: Sprite; campfire: Sprite;
   spear: Sprite; pot: Sprite; rock: Sprite; helmet: Sprite; star: Sprite; starEmpty: Sprite; coin: Sprite; gem: Sprite;
@@ -463,8 +505,8 @@ export function buildArt() {
     jarlWalk: [0, 1, 2].map(f => jarlSprite(f, false)), jarlSit: jarlSprite(0, true), jarlShield: jarlShield(),
     goblin: goblin({}), goblinThrow: goblin({ throwing: true }), goblinWalk: [goblin({ frame: 1 }), goblin({ frame: 2 })],
     shaman: goblin({ mask: true }), shamanCast: goblin({ mask: true, throwing: true }),
-    chief: [0, 1, 2].map(chief), club: club(), axe: axe(),
-    towers: Object.fromEntries(['wall', 'spear', 'fire', 'shaman', 'rock'].map(k => [k, [0, 1, 2].map(l => towerBase(k, l))])),
+    chief: [0, 1, 2].map(chief), club: club(), axe: axe(), stumpling: [0, 1, 2, 3].map(stumpling),
+    towers: Object.fromEntries(['wall', 'spear', 'fire', 'shaman', 'rock', 'den'].map(k => [k, [0, 1, 2].map(l => towerBase(k, l))])),
     hut: hut(), piles: [0, 1, 2, 3, 4].map(pile), longboat: longboat(), campfire: campfire(),
     spear: spearProj(), pot: potProj(), rock: rockProj(), helmet: helmet(), star: star(true), starEmpty: star(false), coin: coin(), gem: heart(),
   };

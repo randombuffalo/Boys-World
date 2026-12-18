@@ -173,7 +173,8 @@ export const LEVELS: LevelDef[] = [
     tip: 'Jarl Bjornbelly is coming for his "rightful" shinies. Knock him off his shield and he gets... grumpy.',
     gold: 260,
     hpMult: 1.55,
-    towers: ['wall', 'spear', 'rock', 'fire', 'shaman'],
+    towers: ['wall', 'spear', 'rock', 'fire', 'shaman', 'den'],
+    newTower: 'den',
     map: [
       'TTTTTTTTTTTTSSTTTTTTTTTTTTTTTT',
       'TTTTT.......,,.......TTTTTTTTT',

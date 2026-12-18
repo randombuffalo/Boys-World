@@ -9,8 +9,8 @@ export const MAP_Y = 28; // top HUD height
 export const BAR_Y = MAP_Y + ROWS * TILE; // 540
 export const BAR_H = H - BAR_Y; // 60
 
-export type TowerKind = 'wall' | 'spear' | 'fire' | 'shaman' | 'rock';
-export const TOWER_ORDER: TowerKind[] = ['wall', 'spear', 'fire', 'shaman', 'rock'];
+export type TowerKind = 'wall' | 'spear' | 'fire' | 'shaman' | 'rock' | 'den';
+export const TOWER_ORDER: TowerKind[] = ['wall', 'spear', 'fire', 'shaman', 'rock', 'den'];
 
 export interface TowerLevel {
   name: string;
@@ -24,6 +24,8 @@ export interface TowerLevel {
   knock?: number; // px
   hp: number; // structure health; vikings chop through structures when the detour is long
   thorns?: number; // damage dealt back to each viking that chops it
+  minions?: number; // Stumpling Den: how many Stumplings it keeps alive
+  minionHp?: number; // Stumpling Den: each Stumpling's health (dmg = its hit, rate = regrow time, range = patrol radius)
 }
 export interface TowerDef {
   name: string;
@@ -83,6 +85,16 @@ export const TOWERS: Record<TowerKind, TowerDef> = {
       { name: 'Boulder Bros', cost: 95, dmg: 85, rate: 1.3, range: 2.2, knock: 18, hp: 260 },
     ],
   },
+  den: {
+    name: 'Stumpling Den',
+    blurb: 'Grows Stumplings that guard the den, hold vikings in place and claw through armor.',
+    pierce: false,
+    levels: [
+      { name: 'Stumpling Den', cost: 70, dmg: 8, rate: 4, range: 2.2, minions: 3, minionHp: 60, hp: 160 },
+      { name: 'Deep Roots', cost: 70, dmg: 11, rate: 3.5, range: 2.6, minions: 3, minionHp: 85, hp: 220 },
+      { name: 'Elder Grove', cost: 110, dmg: 16, rate: 3, range: 3.0, minions: 4, minionHp: 115, hp: 300 },
+    ],
+  },
 };
 
 export type EnemyKind = 'raider' | 'scout' | 'shield' | 'berserker' | 'mead' | 'jarl';
@@ -132,3 +144,5 @@ export const CHOP_HP_PER_TILE = 8;
 export const REPAIR_FRACTION = 0.5;
 /** At most this many vikings hack at one structure; the rest reroute. */
 export const MAX_CHOPPERS = 2;
+/** Stumplings: walking speed (px/s), reach, and time between swipes. */
+export const STUMPLING = { speed: 46, reach: 14, atkRate: 0.8, perViking: 2 };

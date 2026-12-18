@@ -52,8 +52,9 @@ progress. Pages must be set once to Settings → Pages → Source: **GitHub Acti
 | Firepot Lobber | Splash, ignores armor |
 | Bog Shaman | Slows + chain zaps |
 | Rock Gang | Short range, heavy hit, knockback, ignores armor |
+| Stumpling Den | Final unlock (level 5): grows up to 3-4 Stumplings that patrol around it, hold vikings in place and claw through armor |
 
-Keyboard: `WASD`/arrows move the Chief, `Space` swing, `Q` stomp, `1`–`5` towers, `Enter` next wave, `F` speed, `U` upgrade, `R` repair (selected, or all), `X` sell, `Esc` cancel/pause. The ♪ button toggles music; the pause menu has music and sound-effect volume.
+Keyboard: `WASD`/arrows move the Chief, `Space` swing, `Q` stomp, `1`–`6` towers, `Enter` next wave, `F` speed, `U` upgrade, `R` repair (selected, or all), `X` sell, `Esc` cancel/pause. The ♪ button toggles music; the pause menu has music and sound-effect volume.
 
 ## Code map
 
