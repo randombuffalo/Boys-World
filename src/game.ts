@@ -1,6 +1,6 @@
 import {
   W, H, COLS, ROWS, TILE, MAP_Y, BAR_Y, BAR_H, TOWERS, TOWER_ORDER, ENEMIES, HERO, START_SHINIES,
-  CHOP_HP_PER_TILE, REPAIR_FRACTION,
+  CHOP_HP_PER_TILE, REPAIR_FRACTION, MAX_CHOPPERS,
   type TowerKind, type EnemyKind, type EnemyDef,
 } from './consts';
 import { LEVELS, type LevelDef } from './levels';
@@ -24,6 +24,7 @@ interface Enemy {
   engaged: boolean; atkT: number; swing: number; lx: number; ly: number;
   kb: number; kbx: number; kby: number; prog: number; dead: boolean;
   carried: boolean; angry: boolean; entry: Pt; hop: number; horned: boolean; moving: boolean;
+  chopping: Tower | null; wind: number;
 }
 interface Tower { kind: TowerKind; lvl: number; tx: number; ty: number; x: number; y: number; cd: number; spent: number; anim: number; face: number; built: number; hp: number; maxHp: number; hurt: number; alerted: number; fixT: number }
 interface Proj { kind: 'spear' | 'pot' | 'rock'; x: number; y: number; sx: number; sy: number; ex: number; ey: number; t: number; dur: number; target: Enemy | null; dmg: number; splash: number; knock: number; arc: number; pierce: boolean; ang: number }
@@ -52,6 +53,8 @@ const BARKS = {
   hey: ['HEY!', 'Our shinies!', 'Give it back!'],
 };
 const pick = <T,>(a: T[]) => a[(Math.random() * a.length) | 0];
+/** Jarl slam timings (seconds). */
+const JARL_WINDUP = 0.5, JARL_SLAM = 0.3;
 const dist = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y);
 const tileCx = (tx: number) => tx * TILE + TILE / 2;
 const tileCy = (ty: number) => MAP_Y + ty * TILE + TILE / 2;
@@ -79,6 +82,12 @@ export class Game {
   toast: { text: string; t: number } | null = null;
   keys = new Set<string>();
   flowDirty = false; flowT = 0;
+  /** Walk-only flow field (structures impassable), used by the Jarl. */
+  pureDist: Float64Array | null = null;
+  /** How many vikings are hacking at each structure (rebuilt every step). */
+  chopCount = new Map<Tower, number>();
+  flowVersion = 0;
+  private overflow: { key: string; d: Float64Array; excl: Uint8Array } | null = null;
   slowmo = 0; killWindow: number[] = []; touchMode = false;
   dark: HTMLCanvasElement | null = null;
 
@@ -194,7 +203,7 @@ export class Game {
       kind, def, frames, x, y, hp, maxHp: hp, armor: def.armor, dir: 1, walkT: Math.random() * 4, flash: 0, stun: 0, slowF: 1, slowBark: false,
       engaged: false, atkT: def.atkRate, swing: 0, lx: (Math.random() - 0.5) * 9, ly: (Math.random() - 0.5) * 7,
       kb: 0, kbx: 0, kby: 0, prog: 999, dead: false, carried: kind === 'jarl', angry: false, entry: tile, hop: at ? 0.45 : 0,
-      horned: kind === 'raider' || kind === 'shield' || kind === 'mead', moving: true,
+      horned: kind === 'raider' || kind === 'shield' || kind === 'mead', moving: true, chopping: null, wind: 0,
     };
     this.enemies.push(e);
     if (kind === 'jarl') { this.bubble('WHERE ARE MY SHINIES?!', e, x, y, -64, false, 2.5); sfx.jarlRoar(); this.shake = 6; }
@@ -294,7 +303,20 @@ export class Game {
     g.chop.fill(0);
     for (const t of this.towers) g.chop[t.ty * COLS + t.tx] = 1 + t.hp / CHOP_HP_PER_TILE;
     g.dist = g.chopFlow();
+    this.pureDist = g.chopFlow(g.occ);
+    this.flowVersion++;
     this.flowDirty = false; this.flowT = 0.4;
+  }
+  /** Flow field that treats structures with a full chopping crew as solid, so extra vikings pick another target. */
+  overflowField() {
+    const full = this.towers.filter(t => (this.chopCount.get(t) ?? 0) >= MAX_CHOPPERS);
+    const key = this.flowVersion + ':' + full.map(t => t.ty * COLS + t.tx).join(',');
+    if (!this.overflow || this.overflow.key !== key) {
+      const excl = new Uint8Array(COLS * ROWS);
+      for (const t of full) excl[t.ty * COLS + t.tx] = 1;
+      this.overflow = { key, excl, d: this.grid.chopFlow(excl) };
+    }
+    return this.overflow;
   }
   repairCost(t: Tower) {
     if (t.hp >= t.maxHp) return 0;
@@ -637,7 +659,8 @@ export class Game {
       const nx = e.x + e.kbx * dt, ny = e.y + e.kby * dt; const t = this.tileOf(nx, ny - 4);
       if (this.grid.walk(t.x, t.y)) { e.x = nx; e.y = ny; }
     }
-    if (e.stun > 0) { e.stun -= dt; e.moving = false; return; }
+    const wasChopping = e.chopping; e.chopping = null;
+    if (e.stun > 0) { e.stun -= dt; e.wind = 0; e.moving = false; return; }
     const h = this.hero;
     // fighting the chief
     if (e.engaged) {
@@ -645,10 +668,13 @@ export class Game {
       else {
         e.moving = false;
         if (Math.abs(h.x - e.x) > 1) e.dir = h.x > e.x ? 1 : -1;
+        if (e.kind === 'jarl') { this.jarlAttack(e, dt); return; }
         e.atkT -= dt;
         if (e.atkT <= 0) { e.atkT = e.def.atkRate; e.swing = 0.25; this.heroDamage(e.def.dmg); sfx.thunk(); }
         return;
       }
+    } else if (e.wind > 0) {
+      this.jarlAttack(e, dt); return; // finish a slam even if the Chief stepped away
     } else if (h.alive && dist(e, h) < 20 + e.def.radius) {
       const cnt = this.enemies.filter(o => o.engaged).length;
       if (cnt < 3 || e.kind === 'jarl') {
@@ -666,16 +692,29 @@ export class Game {
     const onGrid = this.grid.inb(t.x, t.y) && this.grid.baseWalk(t.x, t.y);
     if (!onGrid) { gx = tileCx(e.entry.x); gy = tileCy(e.entry.y) + 6; e.prog = 999; }
     else {
-      const di = this.grid.dist[t.y * COLS + t.x];
+      const g = this.grid;
+      const jarl = e.kind === 'jarl';
+      // the Jarl walks the open path; everyone else may chop through
+      const field = jarl ? this.pureDist ?? g.dist : g.dist;
+      const di = field[t.y * COLS + t.x];
       e.prog = di;
-      if (di === 0) { this.reachGoal(e); return; }
-      const n = this.grid.step(t.x, t.y);
-      const blocker = n && this.grid.occ[n.y * COLS + n.x] ? this.towers.find(o => o.tx === n.x && o.ty === n.y) : undefined;
+      if (g.dist[t.y * COLS + t.x] === 0) { this.reachGoal(e); return; }
+      let n = g.step(t.x, t.y, field, jarl ? g.occ : undefined);
+      const towerAt = (p: Pt | null) => p && g.occ[p.y * COLS + p.x] ? this.towers.find(o => o.tx === p.x && o.ty === p.y) : undefined;
+      let blocker = towerAt(n);
+      if (blocker && blocker !== wasChopping && (this.chopCount.get(blocker) ?? 0) >= MAX_CHOPPERS) {
+        // this structure already has a full crew: head for the next-best target instead
+        const ov = this.overflowField();
+        n = g.step(t.x, t.y, ov.d, ov.excl);
+        blocker = towerAt(n);
+      }
       if (!n) { gx = tileCx(t.x); gy = tileCy(t.y) + 6; }
       else if (blocker) {
         // walk up to the structure and hack at it
         gx = tileCx(t.x) + (n.x - t.x) * 10 + e.lx * 0.5; gy = tileCy(t.y) + 6 + (n.y - t.y) * 10 + e.ly * 0.4;
         if (Math.hypot(gx - e.x, gy - e.y) < 3) {
+          if (blocker !== wasChopping) this.chopCount.set(blocker, (this.chopCount.get(blocker) ?? 0) + 1);
+          e.chopping = blocker;
           e.moving = false;
           if (n.x !== t.x) e.dir = n.x > t.x ? 1 : -1;
           e.atkT -= dt;
@@ -701,6 +740,33 @@ export class Game {
     }
   }
 
+  /** The Jarl's telegraphed slam: raise the axe, then smash. Damage lands on the slam, so the Chief can dodge. */
+  jarlAttack(e: Enemy, dt: number) {
+    const h = this.hero;
+    e.moving = false;
+    if (h.alive && Math.abs(h.x - e.x) > 1 && e.wind > 0.2) e.dir = h.x > e.x ? 1 : -1;
+    if (e.wind > 0) {
+      e.wind -= dt;
+      if (e.wind <= 0) {
+        e.wind = 0; e.swing = JARL_SLAM;
+        const ix = e.x + e.dir * 24, iy = e.y;
+        this.shake = Math.max(this.shake, 7); sfx.stomp(); sfx.thunk();
+        this.rings.push({ x: ix, y: iy, r: 4, max: 34, life: 0.35, color: '#f4e6a0' });
+        this.burst(ix, iy, 16, ['#a08060', '#c0a080', '#d8c8a8'], 110, 160, 4, 0.6);
+        if (h.alive && Math.hypot(h.x - ix, h.y - iy) < 34) {
+          this.heroDamage(e.def.dmg);
+          if (h.alive) { for (let i = 0; i < 6; i++) this.heroStep(e.dir * 3, 0); this.bubble(pick(['OOF!', 'Ow ow ow!', 'Big axe!']), h, h.x, h.y, -52, true, 0.9); }
+        } else if (h.alive && Math.random() < 0.5) this.bubble(pick(['Missed me!', 'Too slow!', 'Hehehe!']), h, h.x, h.y, -52, true, 1);
+      }
+      return;
+    }
+    e.atkT -= dt;
+    if (e.atkT <= 0 && h.alive) {
+      e.atkT = e.def.atkRate; e.wind = JARL_WINDUP;
+      if (Math.random() < 0.4) this.bubble(pick(['HRRRAAH!', 'SQUISH!', 'Hold still!']), e, e.x, e.y, -64, false, 0.8);
+      sfx.vikingShout();
+    }
+  }
   updateTowers(dt: number) {
     for (const t of this.towers) {
       t.anim -= dt; t.built = Math.max(0, t.built - dt); t.hurt -= dt;
@@ -875,6 +941,8 @@ export class Game {
     this.flowT -= dt;
     if (this.flowDirty && this.flowT <= 0) this.refreshFlow();
     for (const e of this.enemies) e.slowF = 1;
+    this.chopCount.clear();
+    for (const e of this.enemies) if (e.chopping && this.towers.includes(e.chopping)) this.chopCount.set(e.chopping, (this.chopCount.get(e.chopping) ?? 0) + 1);
     this.updateTowers(dt);
     for (const e of this.enemies) if (!e.dead) this.updateEnemy(e, dt);
     this.updateHero(dt);
@@ -1203,12 +1271,18 @@ export class Game {
         ctx.fillStyle = C.fireY; ctx.fillRect(Math.round(e.x + Math.cos(a) * 9), Math.round(e.y - 22 + Math.sin(a) * 3), 3, 3);
       }
     } else {
+      if (e.kind === 'jarl') {
+        const a = this.jarlPose(e);
+        drawSpr(ctx, spr, e.x + a.lunge, e.y + bob, { flip: e.dir < 0, flash, red, rot: a.lean });
+        this.drawJarlAxe(ctx, e, e.x + a.lunge + e.dir * 20 + a.ox, e.y + bob - 24 + a.oy, a.axe);
+      } else {
       const lean = e.swing > 0 ? e.dir * 0.2 : 0;
       drawSpr(ctx, spr, e.x, e.y + bob - hopZ, { flip: e.dir < 0, flash, red, rot: lean });
-      if (e.kind === 'raider' || e.kind === 'berserker' || (e.kind === 'jarl')) {
-        const ax = e.x + e.dir * (e.kind === 'jarl' ? 20 : 10), ay = e.y + bob - hopZ - (e.kind === 'jarl' ? 22 : 10);
+      }
+      if (e.kind === 'raider' || e.kind === 'berserker') {
+        const ax = e.x + e.dir * 10, ay = e.y + bob - hopZ - 10;
         const rot = e.swing > 0 ? e.dir * (1.6 - e.swing * 6) : e.dir * 0.3;
-        drawSpr(ctx, ART.axe, ax, ay, { rot, flip: e.dir < 0, sx: e.kind === 'jarl' ? 1.6 : 1, sy: e.kind === 'jarl' ? 1.6 : 1 });
+        drawSpr(ctx, ART.axe, ax, ay, { rot, flip: e.dir < 0 });
       }
     }
     if (e.slowF < 1) { ctx.fillStyle = 'rgba(90,130,40,0.8)'; ctx.fillRect(Math.round(e.x - 7), Math.round(e.y - 1), 14, 2); }
@@ -1225,9 +1299,36 @@ export class Game {
     const step = Math.floor(e.walkT) % 2;
     const bobAll = e.moving ? Math.abs(Math.sin(e.walkT * Math.PI)) * 2 : 0;
     for (let i = 0; i < 2; i++) drawSpr(ctx, fr[e.moving ? 1 + ((step + i) % 2) : 0], e.x + off[i][0], e.y + off[i][1], { flip: e.dir < 0, flash });
+    const a = this.jarlPose(e);
     drawSpr(ctx, ART.jarlShield, e.x, e.y - 34 + bobAll, { flash });
-    drawSpr(ctx, ART.jarlSit, e.x, e.y - 30 + bobAll, { flip: e.dir < 0, flash });
+    drawSpr(ctx, ART.jarlSit, e.x + a.lunge * 0.5, e.y - 30 + bobAll, { flip: e.dir < 0, flash, rot: a.lean });
+    this.drawJarlAxe(ctx, e, e.x + a.lunge * 0.5 - e.dir * 12 + a.ox * 0.6, e.y - 52 + bobAll + a.oy * 0.6, a.axe);
     for (let i = 2; i < 4; i++) drawSpr(ctx, fr[e.moving ? 1 + ((step + i) % 2) : 0], e.x + off[i][0], e.y + off[i][1], { flip: e.dir < 0, flash });
+  }
+  /** Jarl attack pose: axe angle, body lean and forward lunge for the wind-up and slam. */
+  jarlPose(e: Enemy) {
+    const d = e.dir;
+    if (e.wind > 0) { // raising the axe overhead, leaning back
+      const p = Math.min(1, (1 - e.wind / JARL_WINDUP) * 1.6);
+      return { axe: -d * (0.2 + 1.5 * p), lean: -d * 0.14 * p, lunge: -d * 3 * p, slam: 0, ox: -d * 18 * p, oy: -12 * p };
+    }
+    if (e.swing > 0) { // fast slam down, then hold the follow-through
+      const q = 1 - e.swing / JARL_SLAM, k = Math.min(1, q * 4);
+      return { axe: d * (-1.7 + 3.6 * k), lean: d * 0.2 * (1 - q), lunge: d * 7 * (1 - q), slam: 1 - q, ox: d * 6 * k - d * 18 * (1 - k), oy: -12 * (1 - k) + 6 * k };
+    }
+    return { axe: d * 0.3, lean: 0, lunge: 0, slam: 0, ox: 0, oy: 0 };
+  }
+  drawJarlAxe(ctx: CanvasRenderingContext2D, e: Enemy, x: number, y: number, rot: number) {
+    // motion trail on the slam
+    if (e.swing > JARL_SLAM * 0.5) {
+      ctx.strokeStyle = 'rgba(255,255,240,0.7)'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(x, y, 26, e.dir > 0 ? -Math.PI * 0.75 : -Math.PI * 0.25, e.dir > 0 ? Math.PI * 0.15 : Math.PI * 1.15, e.dir < 0); ctx.stroke();
+    }
+    drawSpr(ctx, ART.axe, x, y, { rot, flip: e.dir < 0, sx: 2, sy: 2 });
+    if (e.wind > 0 && e.wind < 0.2) { // glint on the blade just before the slam
+      const bx = x + Math.sin(rot) * 18 * (e.dir < 0 ? -1 : 1) * (e.dir < 0 ? -1 : 1), by = y - Math.cos(rot) * 18;
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(Math.round(bx) - 1, Math.round(by) - 4, 2, 8); ctx.fillRect(Math.round(bx) - 4, Math.round(by) - 1, 8, 2);
+    }
   }
   drawHero(ctx: CanvasRenderingContext2D) {
     const h = this.hero;

@@ -126,8 +126,10 @@ export class Grid {
   /** Tile vikings can stand on or hack their way into. Structures may only be entered orthogonally. */
   private passable(x: number, y: number) { return this.baseWalk(x, y); }
 
-  /** Flow field used by vikings: structures are passable at their chop cost. */
-  chopFlow(): Float64Array {
+  /** Flow field used by vikings: structures are passable at their chop cost.
+   *  Tiles marked in `excl` can't be entered at all (e.g. structures that already have
+   *  enough choppers, or every structure for the Jarl, who never chops). */
+  chopFlow(excl?: Uint8Array): Float64Array {
     const d = new Float64Array(N).fill(Infinity);
     const h = new Heap();
     for (const g of this.goals) { const i = g.y * COLS + g.x; d[i] = 0; h.push(i, 0); }
@@ -140,6 +142,7 @@ export class Grid {
         const nx = x + dx, ny = y + dy;
         if (!this.passable(nx, ny)) continue;
         const n = ny * COLS + nx;
+        if (excl && excl[n]) continue;
         const diag = dx !== 0 && dy !== 0;
         if (diag && (this.occ[i] || this.occ[n] || !this.walk(x + dx, y) || !this.walk(x, y + dy))) continue;
         const nd = di + (diag ? 1.414 : 1) + enter;
@@ -154,7 +157,7 @@ export class Grid {
   }
 
   /** Best next tile from (x,y) toward the goal, or null if at goal / stuck. May be a structure to chop. */
-  step(x: number, y: number, d = this.dist): Pt | null {
+  step(x: number, y: number, d = this.dist, excl?: Uint8Array): Pt | null {
     const here = d[y * COLS + x];
     if (here === 0) return null;
     const cur = y * COLS + x;
@@ -163,6 +166,7 @@ export class Grid {
       const nx = x + dx, ny = y + dy;
       if (!this.baseWalk(nx, ny)) continue;
       const n = ny * COLS + nx;
+      if (excl && excl[n]) continue;
       const diag = dx !== 0 && dy !== 0;
       if (diag && (this.occ[n] || this.occ[cur] || !this.walk(x + dx, y) || !this.walk(x, y + dy))) continue;
       const v = d[n] + (diag ? 1.414 : 1) + (this.occ[n] ? this.chop[n] : 0);

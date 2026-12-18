@@ -104,7 +104,7 @@ export const ENEMIES: Record<EnemyKind, EnemyDef> = {
   shield: { name: 'Shieldbearer', hp: 95, speed: 24, armor: 4, bounty: 10, steal: 2, dmg: 5, atkRate: 1.2, radius: 8, chop: 0.7 },
   berserker: { name: 'Berserker', hp: 75, speed: 38, armor: 0, bounty: 11, steal: 2, dmg: 12, atkRate: 0.7, radius: 7, chop: 2 },
   mead: { name: 'Mead Hauler', hp: 65, speed: 28, armor: 1, bounty: 11, steal: 1, dmg: 3, atkRate: 1, radius: 8, chop: 0.6 },
-  jarl: { name: 'Jarl Bjornbelly', hp: 1400, speed: 16, armor: 3, bounty: 150, steal: 10, dmg: 30, atkRate: 1.5, radius: 14, chop: 3 },
+  jarl: { name: 'Jarl Bjornbelly', hp: 1400, speed: 16, armor: 3, bounty: 150, steal: 10, dmg: 30, atkRate: 1.5, radius: 14, chop: 0 }, // the Jarl never chops: he walks around builds
 };
 
 export const HERO = {
@@ -130,3 +130,5 @@ export const START_SHINIES = 20;
 export const CHOP_HP_PER_TILE = 8;
 /** Gold repair costs this fraction of the gold spent on a structure, scaled by damage. */
 export const REPAIR_FRACTION = 0.5;
+/** At most this many vikings hack at one structure; the rest reroute. */
+export const MAX_CHOPPERS = 2;
