@@ -9,6 +9,9 @@ import { UI, txt, panel } from './ui';
 import { Game, type AppApi } from './game';
 import { CHANNEL, KEY } from './channel';
 
+/** Gold for the staging boss test: roughly what a solid run has by the last wave. */
+const BOSS_TEST_GOLD = 1500;
+
 interface Save { unlocked: number; stars: number[] }
 function loadSave(): Save {
   try { const s = JSON.parse(localStorage.getItem(KEY('gh.save')) || ''); if (s && typeof s.unlocked === 'number') return s; } catch { /* fresh */ }
@@ -37,6 +40,16 @@ class App implements AppApi {
   }
   toLevels() { this.scene = 'levels'; this.game = null; }
   startLevel(i: number) { this.game = new Game(i, this); this.game.touchMode = this.touch; this.scene = 'game'; sfx.chuckle(); }
+  /** Staging only: jump to the build phase right before the Jarl's wave, with gold to set up. */
+  startBossTest() {
+    const L = LEVELS.findIndex(l => l.waves.some(w => w.some(g => g.e === 'jarl')));
+    if (L < 0) return;
+    this.startLevel(L);
+    const g = this.game!;
+    const boss = g.def.waves.findIndex(w => w.some(x => x.e === 'jarl'));
+    g.wave = boss - 1; g.cleared = boss - 1; g.gold = BOSS_TEST_GOLD; g.intro = false;
+    g.toast = { text: `Staging: skipped to the Jarl with ${BOSS_TEST_GOLD} gold. Build, then press NEXT WAVE.`, t: 7 };
+  }
 
   update(dt: number) {
     this.t += dt;
@@ -103,6 +116,8 @@ class App implements AppApi {
       if (i === 4) drawSpr(ctx, ART.jarlSit, x + 58, y - 34, { sx: 0.9, sy: 0.9 });
     });
     this.ui.button(ctx, 20, H - 70, 120, 48, '← Back', () => { this.scene = 'title'; });
+    if (CHANNEL === 'staging')
+      this.ui.button(ctx, W / 2 - 130, H - 70, 260, 48, 'Test the Jarl (staging)', () => this.startBossTest(), { size: 15, color: '#8a3a2a' });
     if (this.save.unlocked < LEVELS.length)
       this.ui.button(ctx, W - 230, H - 70, 210, 48, 'Unlock all (playtest)', () => { this.save.unlocked = LEVELS.length; localStorage.setItem(KEY('gh.save'), JSON.stringify(this.save)); }, { size: 13 });
   }
