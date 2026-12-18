@@ -1,4 +1,4 @@
-# Goblin Hoard
+# Boy's World
 
 A top-down, pixel-art tower defense game where **you play the goblins** and the
 vikings are the bad guys. Defend your tribe's pile of shinies across 5 levels.

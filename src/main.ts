@@ -63,8 +63,8 @@ class App implements AppApi {
   }
   renderTitle(ctx: CanvasRenderingContext2D) {
     const bob = Math.sin(this.t * 2) * 4;
-    txt(ctx, 'GOBLIN', W / 2, 120 + bob, 84, '#a8d660', 'center', C.out, 700);
-    txt(ctx, 'HOARD', W / 2, 200 + bob, 84, C.gold, 'center', C.out, 700);
+    txt(ctx, "BOY'S", W / 2, 120 + bob, 84, '#a8d660', 'center', C.out, 700);
+    txt(ctx, 'WORLD', W / 2, 200 + bob, 84, C.gold, 'center', C.out, 700);
     txt(ctx, 'The vikings want your shinies. Bonk them.', W / 2, 250, 18, '#fff6e0', 'center');
     // chief + giggling goblins
     const hop = Math.abs(Math.sin(this.t * 5)) * 6;

@@ -457,7 +457,7 @@ export class Game {
     const h = this.hero;
     if (!h.alive || h.stompCd > 0 || this.over) { if (h.alive && h.stompCd > 0) sfx.error(); return; }
     h.stompCd = HERO.stompCd;
-    const dmg = HERO.stompDmg + (h.lvl - 1) * 12;
+    const dmg = HERO.stompDmg + (h.lvl - 1) * 8;
     this.rings.push({ x: h.x, y: h.y, r: 6, max: HERO.stompR, life: 0.45, color: '#f4e6a0' });
     this.burst(h.x, h.y, 26, ['#a08060', '#c0a080', '#d8c8a8'], 120, 160, 4, 0.7);
     this.shake = 8; sfx.stomp(); sfx.chiefGrunt();
@@ -939,8 +939,11 @@ export class Game {
     if (this.sel) { this.sel = null; return; }
     if (this.grid.walk(t.x, t.y)) this.heroMove(x, y);
   }
+  allowed(k: TowerKind) { return this.def.towers.includes(k); }
+  unlockLevel(k: TowerKind) { return LEVELS.findIndex(L => L.towers.includes(k)) + 1; }
   selectBuild(k: TowerKind) {
     if (this.over) return;
+    if (!this.allowed(k)) { this.flashToast(`${TOWERS[k].name} unlocks in level ${this.unlockLevel(k)}`); sfx.error(); return; }
     this.intro = false;
     this.sel = null;
     if (this.build === k) { this.build = null; this.ghost = null; return; }
@@ -1311,6 +1314,16 @@ export class Game {
         const def = TOWERS[k], cost = def.levels[0].cost;
         const afford = this.gold >= cost;
         const active = this.build === k;
+        if (!this.allowed(k)) {
+          panel(ctx, x, y, w, bh, '#2e241c', '#1a100a', '#3e342c');
+          ctx.globalAlpha = 0.25; drawSpr(ctx, ART.towers[k][0], x + 22, y + bh - 2, { sx: 0.75, sy: 0.75 }); ctx.globalAlpha = 1;
+          // padlock
+          ctx.fillStyle = '#8a8078'; ctx.fillRect(x + 44, y + 14, 14, 11); ctx.fillStyle = '#2e241c'; ctx.fillRect(x + 50, y + 18, 2, 4);
+          ctx.strokeStyle = '#8a8078'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x + 51, y + 14, 4, Math.PI, 0); ctx.stroke();
+          txt(ctx, `Lvl ${this.unlockLevel(k)}`, x + w - 8, y + bh - 12, 12, '#8a8078', 'right');
+          ui.area(x, y, w, bh, () => this.selectBuild(k));
+          return;
+        }
         panel(ctx, x, y, w, bh, active ? '#3f7a2a' : ui.over(x, y, w, bh) ? '#75502f' : '#5e4028', '#21140c', active ? '#6fae3a' : '#916442');
         ctx.save(); ctx.beginPath(); ctx.rect(x + 3, y + 3, w - 6, bh - 6); ctx.clip();
         ctx.globalAlpha = afford ? 1 : 0.45;
@@ -1413,14 +1426,24 @@ export class Game {
   dim(ctx: CanvasRenderingContext2D, a = 0.55) { ctx.fillStyle = `rgba(10,6,4,${a})`; ctx.fillRect(0, 0, W, H); }
   drawIntro(ctx: CanvasRenderingContext2D, ui: UI) {
     this.dim(ctx, 0.5);
-    const w = 560, h = 250, x = W / 2 - w / 2, y = 150;
+    const nt = this.def.newTower;
+    const w = 560, h = nt ? 320 : 250, x = W / 2 - w / 2, y = nt ? 120 : 150;
     panel(ctx, x, y, w, h, '#4a3222');
     txt(ctx, `Level ${this.level + 1}`, W / 2, y + 26, 16, '#c8b090', 'center');
     txt(ctx, this.def.name, W / 2, y + 56, 34, '#fff3a8', 'center', C.out, 700);
     wrap(ctx, this.def.tip, w - 70, 15).forEach((l, i) => txt(ctx, l, W / 2, y + 100 + i * 20, 15, '#fff6e0', 'center'));
-    txt(ctx, `${this.def.waves.length} waves  ·  ${this.def.gold} gold to start  ·  protect your ${START_SHINIES} shinies`, W / 2, y + 170, 13, '#c8b090', 'center');
+    let yy = y + 170;
+    if (nt) {
+      panel(ctx, x + 70, yy - 18, w - 140, 62, '#3f6a2a', '#1a2a10', '#6fae3a');
+      drawSpr(ctx, ART.towers[nt][0], x + 110, yy + 40, { sx: 0.9, sy: 0.9 });
+      if (nt !== 'wall') drawSpr(ctx, nt === 'shaman' ? ART.shaman : ART.goblin, x + 110 + CREW[nt].x * 0.9, yy + 40 + CREW[nt].y * 0.9, { sx: 0.9, sy: 0.9 });
+      txt(ctx, `NEW TOWER: ${TOWERS[nt].name}!`, x + 150, yy - 2, 17, '#fff3a8');
+      txt(ctx, TOWERS[nt].blurb, x + 150, yy + 20, 13, '#e8ffd0', 'left', null);
+      yy += 70;
+    }
+    txt(ctx, `${this.def.waves.length} waves  ·  ${this.def.gold} gold to start  ·  protect your ${START_SHINIES} shinies`, W / 2, yy, 13, '#c8b090', 'center');
     const a = 0.6 + Math.sin(this.time * 25) * 0.4;
-    ctx.globalAlpha = a; txt(ctx, this.touchMode ? 'Tap to begin' : 'Click to begin', W / 2, y + 214, 18, C.gold, 'center'); ctx.globalAlpha = 1;
+    ctx.globalAlpha = a; txt(ctx, this.touchMode ? 'Tap to begin' : 'Click to begin', W / 2, y + h - 36, 18, C.gold, 'center'); ctx.globalAlpha = 1;
     drawSpr(ctx, ART.chief[0], x + 40, y + h - 10, { sx: 1.5, sy: 1.5 });
     drawSpr(ctx, ART.raider[1][0], x + w - 40, y + h - 10, { sx: 1.5, sy: 1.5, flip: true });
     ui.area(0, 0, W, H, () => { this.intro = false; });

@@ -111,8 +111,8 @@ export const HERO = {
   name: 'Chief Snagtooth',
   hp: 220,
   hpLvl: 45,
-  dmg: 18,
-  dmgLvl: 7,
+  dmg: 14,
+  dmgLvl: 4,
   rate: 0.7,
   speed: 72,
   reach: 24,
@@ -120,7 +120,7 @@ export const HERO = {
   respawn: 12,
   stompCd: 18,
   stompR: 72,
-  stompDmg: 30,
+  stompDmg: 24,
   xp: [40, 110, 220, 380], // xp needed for levels 2..5
 };
 

@@ -1,4 +1,4 @@
-import type { EnemyKind } from './consts';
+import type { EnemyKind, TowerKind } from './consts';
 
 // Map legend (30 x 16):
 //  .  grass  (walkable, buildable)
@@ -15,6 +15,9 @@ export interface LevelDef {
   gold: number;
   hpMult: number;
   night?: boolean;
+  /** Towers you can build on this level. The last new one is announced in the intro. */
+  towers: TowerKind[];
+  newTower?: TowerKind;
   map: string[];
   waves: Group[][];
 }
@@ -27,6 +30,7 @@ export const LEVELS: LevelDef[] = [
     tip: 'Vikings walk around anything you build. Use Junk Walls to make them take the long way past your towers!',
     gold: 150,
     hpMult: 1,
+    towers: ['wall', 'spear'],
     map: [
       'TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT',
       'TTTTTTT....TTTTTTTT....TTTTTTT',
@@ -51,7 +55,7 @@ export const LEVELS: LevelDef[] = [
       [g('raider', 8, 1.1), g('scout', 6, 0.8, 6)],
       [g('shield', 4, 2.6), g('raider', 12, 0.9, 2)],
       [g('scout', 12, 0.55), g('raider', 10, 1, 4), g('shield', 4, 2.5, 8)],
-      [g('raider', 18, 0.7), g('shield', 6, 2, 4), g('berserker', 2, 4, 12)],
+      [g('raider', 18, 0.7), g('shield', 6, 2, 4), g('scout', 8, 0.5, 12)],
     ],
   },
   {
@@ -59,6 +63,8 @@ export const LEVELS: LevelDef[] = [
     tip: 'Two raiding parties, two bridges. Wall off one bridge to funnel everyone into a single killing zone... if you dare.',
     gold: 160,
     hpMult: 1.1,
+    towers: ['wall', 'spear', 'rock'],
+    newTower: 'rock',
     map: [
       'TTTTTTTTTTTTT~~TTTTTTTTTTTTTTT',
       'S,,......TT..~~....TTT.......T',
@@ -82,10 +88,10 @@ export const LEVELS: LevelDef[] = [
       [g('scout', 12, 0.7), g('raider', 6, 1.2, 3)],
       [g('shield', 6, 2), g('raider', 10, 0.9, 1)],
       [g('berserker', 3, 3), g('raider', 12, 0.8, 2)],
-      [g('mead', 2, 5), g('shield', 6, 1.8, 1), g('raider', 10, 0.8, 4)],
+      [g('berserker', 2, 4), g('shield', 6, 1.8, 1), g('raider', 10, 0.8, 4)],
       [g('scout', 20, 0.4), g('berserker', 4, 2.5, 5)],
-      [g('shield', 10, 1.4), g('mead', 3, 4, 2), g('raider', 14, 0.7, 3)],
-      [g('raider', 20, 0.5), g('berserker', 6, 1.8, 6), g('shield', 6, 2, 10), g('mead', 2, 5, 8)],
+      [g('shield', 10, 1.4), g('berserker', 3, 3, 2), g('raider', 14, 0.7, 3)],
+      [g('raider', 20, 0.5), g('berserker', 6, 1.8, 6), g('shield', 6, 2, 10)],
     ],
   },
   {
@@ -94,6 +100,8 @@ export const LEVELS: LevelDef[] = [
     gold: 180,
     hpMult: 1.3,
     night: true,
+    towers: ['wall', 'spear', 'rock', 'fire'],
+    newTower: 'fire',
     map: [
       'TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT',
       'S,,....TTTT......TTTT.....TTTT',
@@ -128,6 +136,8 @@ export const LEVELS: LevelDef[] = [
     tip: 'Longboats! Vikings will land on the beach and come at you from behind. Watch the shoreline.',
     gold: 220,
     hpMult: 1.45,
+    towers: ['wall', 'spear', 'rock', 'fire', 'shaman'],
+    newTower: 'shaman',
     map: [
       'TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT',
       'TTTT.......TTT.........TT...GG',
@@ -163,6 +173,7 @@ export const LEVELS: LevelDef[] = [
     tip: 'Jarl Bjornbelly is coming for his "rightful" shinies. Knock him off his shield and he gets... grumpy.',
     gold: 260,
     hpMult: 1.55,
+    towers: ['wall', 'spear', 'rock', 'fire', 'shaman'],
     map: [
       'TTTTTTTTTTTTSSTTTTTTTTTTTTTTTT',
       'TTTTT.......,,.......TTTTTTTTT',
