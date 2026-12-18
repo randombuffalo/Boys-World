@@ -1,6 +1,6 @@
-import '@fontsource/pixelify-sans/500.css';
-import '@fontsource/pixelify-sans/600.css';
-import '@fontsource/pixelify-sans/700.css';
+import '@fontsource/pixelify-sans/latin-500.css';
+import '@fontsource/pixelify-sans/latin-600.css';
+import '@fontsource/pixelify-sans/latin-700.css';
 import { W, H, MAP_Y } from './consts';
 import { LEVELS } from './levels';
 import { Grid } from './grid';
