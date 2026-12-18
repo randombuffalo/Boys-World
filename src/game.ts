@@ -1,5 +1,6 @@
 import {
   W, H, COLS, ROWS, TILE, MAP_Y, BAR_Y, BAR_H, TOWERS, TOWER_ORDER, ENEMIES, HERO, START_SHINIES,
+  CHOP_HP_PER_TILE, REPAIR_FRACTION,
   type TowerKind, type EnemyKind, type EnemyDef,
 } from './consts';
 import { LEVELS, type LevelDef } from './levels';
@@ -25,7 +26,7 @@ interface Enemy {
   kb: number; kbx: number; kby: number; prog: number; dead: boolean;
   carried: boolean; angry: boolean; entry: Pt; hop: number; horned: boolean; moving: boolean;
 }
-interface Tower { kind: TowerKind; lvl: number; tx: number; ty: number; x: number; y: number; cd: number; spent: number; anim: number; face: number; built: number }
+interface Tower { kind: TowerKind; lvl: number; tx: number; ty: number; x: number; y: number; cd: number; spent: number; anim: number; face: number; built: number; hp: number; maxHp: number; hurt: number; alerted: number; fixT: number }
 interface Proj { kind: 'spear' | 'pot' | 'rock'; x: number; y: number; sx: number; sy: number; ex: number; ey: number; t: number; dur: number; target: Enemy | null; dmg: number; splash: number; knock: number; arc: number; pierce: boolean; ang: number }
 interface Part { x: number; y: number; vx: number; vy: number; life: number; max: number; color: string; size: number; grav: number; kind?: 'coin' | 'ring' | 'smoke' }
 interface FText { x: number; y: number; text: string; color: string; life: number; size: number }
@@ -38,6 +39,9 @@ interface QItem { t: number; e: EnemyKind; s: number }
 interface Light { x: number; y: number; r: number; life: number }
 
 const BARKS = {
+  chop: ['CHOP CHOP!', 'Knock knock!', 'Kindling!', 'Timber!', 'Lumber time!'],
+  wreck: ['Hah! Kindling!', 'Next!', 'Easy!', 'Built like a goblin!'],
+  ouch: ['HEY! My tower!', 'Stop chopping!', 'Chief! Help!', 'Rude!'],
   spawn: ['SKÅL!', 'For Odin!', 'Plunder time!', 'Where\'s the loot?', 'I smell shinies!', 'RAAAH!', 'Onward, lads!', 'Who stole my mead?', 'Is this the way?'],
   fire: ['MY BEARD!', 'Hot hot hot!', 'Not the beard!', 'Ow! Spicy!'],
   slow: ['Ew, bog!', 'My boots!', 'Sticky!', 'Smells like goblin!'],
@@ -75,6 +79,7 @@ export class Game {
   shake = 0; time = 0; chuckleT = 5; barkCd = 0; banner: { text: string; sub: string; t: number } | null = null;
   toast: { text: string; t: number } | null = null;
   keys = new Set<string>();
+  flowDirty = false; flowT = 0;
   slowmo = 0; killWindow: number[] = []; touchMode = false;
   dark: HTMLCanvasElement | null = null;
 
@@ -250,10 +255,11 @@ export class Game {
     if (!c.ok) { if (c.why) { this.flashToast(c.why); sfx.error(); } return false; }
     const cost = TOWERS[kind].levels[0].cost;
     this.gold -= cost;
-    const t: Tower = { kind, lvl: 0, tx, ty, x: tileCx(tx), y: MAP_Y + ty * TILE + TILE - 3, cd: 0.3, spent: cost, anim: 0, face: 1, built: 0.25 };
+    const hp = TOWERS[kind].levels[0].hp;
+    const t: Tower = { kind, lvl: 0, tx, ty, x: tileCx(tx), y: MAP_Y + ty * TILE + TILE - 3, cd: 0.3, spent: cost, anim: 0, face: 1, built: 0.25, hp, maxHp: hp, hurt: 0, alerted: -99, fixT: 0 };
     this.towers.push(t);
     this.grid.occ[ty * COLS + tx] = 1;
-    this.grid.dist = this.grid.flow();
+    this.refreshFlow();
     this.burst(t.x, t.y - 4, 10, ['#a08060', '#c0a080', '#806040'], 50, 80, 3, 0.5);
     sfx.build();
     if (kind !== 'wall') { if (Math.random() < 0.5) { sfx.chuckle(); this.bubble(pick(BARKS.goblin), null, t.x, t.y - 40, 0, true, 1.2); } else sfx.goblinYip(); }
@@ -265,21 +271,84 @@ export class Game {
     const cost = lv[t.lvl + 1].cost;
     if (this.gold < cost) { this.flashToast(`Need ${cost - this.gold} more gold to upgrade`); sfx.error(); return; }
     this.gold -= cost; t.spent += cost; t.lvl++; t.built = 0.25;
+    const nm = lv[t.lvl].hp; t.hp += nm - t.maxHp; t.maxHp = nm; this.flowDirty = true;
     sfx.upgrade(); sfx.chuckle(1.1);
     this.burst(t.x, t.y - 20, 16, [C.gold, C.goldL, '#ffffff'], 70, 60, 3, 0.7);
     this.bubble(pick(['hehehe!', 'Ooh, fancy!', 'Pointy!', 'More bonk!']), null, t.x, t.y - 48, 0, true, 1.2);
   }
   sell(t: Tower) {
-    const refund = Math.floor(t.spent * 0.7);
+    const refund = this.sellValue(t);
     this.gold += refund; this.addText(t.x, t.y - 20, `+${refund}`, C.gold);
     this.towers = this.towers.filter(o => o !== t);
     this.grid.occ[t.ty * COLS + t.tx] = 0;
-    this.grid.dist = this.grid.flow();
+    this.refreshFlow();
     this.burst(t.x, t.y - 6, 10, ['#a08060', '#c0a080'], 50, 80, 3, 0.5);
     sfx.sell();
     if (this.sel === t) this.sel = null;
   }
   flashToast(s: string) { this.toast = { text: s, t: 1.6 }; }
+
+  // ================================================================ structures
+  /** Recompute the vikings' flow field; damaged structures look cheaper to chop through. */
+  refreshFlow() {
+    const g = this.grid;
+    g.chop.fill(0);
+    for (const t of this.towers) g.chop[t.ty * COLS + t.tx] = 1 + t.hp / CHOP_HP_PER_TILE;
+    g.dist = g.chopFlow();
+    this.flowDirty = false; this.flowT = 0.4;
+  }
+  repairCost(t: Tower) {
+    if (t.hp >= t.maxHp) return 0;
+    return Math.max(1, Math.ceil((1 - t.hp / t.maxHp) * t.spent * REPAIR_FRACTION));
+  }
+  sellValue(t: Tower) { return Math.floor(t.spent * 0.7 * Math.max(0.2, t.hp / t.maxHp)); }
+  repair(t: Tower, quiet = false) {
+    const c = this.repairCost(t);
+    if (!c) return false;
+    if (this.gold < c) { if (!quiet) { this.flashToast(`Need ${c - this.gold} more gold to repair`); sfx.error(); } return false; }
+    this.gold -= c; t.hp = t.maxHp; t.built = 0.2;
+    this.burst(t.x, t.y - 12, 10, ['#ffffff', C.gold, C.woodL], 50, 60, 3, 0.5);
+    this.addText(t.x, t.y - 34, `-${c}`, C.gold, 12);
+    if (!quiet) sfx.build();
+    this.flowDirty = true;
+    return true;
+  }
+  damagedTowers() { return this.towers.filter(t => t.hp < t.maxHp); }
+  repairAllCost() { return this.damagedTowers().reduce((a, t) => a + this.repairCost(t), 0); }
+  repairAll() {
+    const ts = this.damagedTowers().sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp);
+    if (!ts.length) return;
+    let n = 0; for (const t of ts) if (this.repair(t, true)) n++;
+    if (n) { sfx.build(); sfx.chuckle(); this.addText(W / 2, BAR_Y - 40, `Repaired ${n} structure${n > 1 ? 's' : ''}`, '#c8ffb0', 16); }
+    if (n < ts.length) { this.flashToast('Not enough gold to fix everything'); sfx.error(); }
+  }
+  damageTower(t: Tower, amt: number, e: Enemy) {
+    t.hp -= amt; t.hurt = 0.12; this.flowDirty = true;
+    this.burst(t.x + (e.x - t.x) * 0.4, t.y - 10, 4, t.kind === 'wall' && t.lvl === 2 ? [C.rock, C.rockL] : [C.wood, C.woodL, C.woodD], 60, 160, 3, 0.4);
+    sfx.thunk();
+    const th = TOWERS[t.kind].levels[t.lvl].thorns;
+    if (th) { this.damage(e, th, true); if (Math.random() < 0.15) this.bubble('OW! Spiky!', e, e.x, e.y, -40, false, 1); }
+    else if (Math.random() < 0.12) this.bark(e, BARKS.chop, 1);
+    if (t.kind !== 'wall' && this.time - t.alerted > 8) {
+      t.alerted = this.time;
+      this.bubble(pick(BARKS.ouch), null, t.x + CREW[t.kind].x, t.y + CREW[t.kind].y - 40, 0, true, 1.4); sfx.goblinHey();
+    }
+    if (t.hp <= 0) this.destroyTower(t);
+  }
+  destroyTower(t: Tower) {
+    this.towers = this.towers.filter(o => o !== t);
+    this.grid.occ[t.ty * COLS + t.tx] = 0;
+    this.refreshFlow();
+    this.shake = Math.max(this.shake, 6); sfx.boom();
+    this.burst(t.x, t.y - 12, 26, t.kind === 'wall' && t.lvl === 2 ? [C.rock, C.rockL, C.rockD] : [C.wood, C.woodL, C.woodD, '#806040'], 110, 200, 4, 0.8);
+    this.addText(t.x, t.y - 30, 'CRASH!', '#ffb0a0', 16);
+    this.bubble(pick(BARKS.wreck), null, t.x, t.y - 44, 0, false, 1.4);
+    if (t.kind !== 'wall') {
+      this.corpses.push({ spr: t.kind === 'shaman' ? ART.shaman : ART.goblin, x: t.x, y: t.y - 20, vx: (Math.random() - 0.5) * 100, vy: -260, rot: 0, vr: 10, ground: t.y + 2, life: 1.6, flip: false, bounced: false });
+      sfx.goblinOw();
+    }
+    if (this.sel === t) this.sel = null;
+  }
 
   // ================================================================ hero
   heroDamage(n: number) {
@@ -460,7 +529,24 @@ export class Game {
         this.damage(tgt, HERO.dmg + (h.lvl - 1) * HERO.dmgLvl, false, 'hero');
         sfx.bonk(); this.burst(tgt.x, tgt.y - 12, 4, ['#ffffff', C.fireY], 50, 60, 2, 0.3);
       }
-    } else this.heroGoTo(h.rx, h.ry, 2, dt);
+    } else if (this.heroGoTo(h.rx, h.ry, 2, dt)) this.heroFix(dt);
+  }
+  /** Idle Chief patches up a damaged structure next to him, for free. */
+  heroFix(dt: number) {
+    const h = this.hero;
+    if (this.enemies.some(e => dist(e, h) < 80)) return;
+    let best: Tower | null = null, bd = 50;
+    for (const t of this.towers) { if (t.hp >= t.maxHp) continue; const d = Math.hypot(t.x - h.x, t.y - 8 - h.y); if (d < bd) { bd = d; best = t; } }
+    if (!best) return;
+    const rate = 10 + (h.lvl - 1) * 4;
+    best.hp = Math.min(best.maxHp, best.hp + rate * dt); this.flowDirty = true;
+    h.dir = best.x >= h.x ? 1 : -1;
+    best.fixT -= dt;
+    if (best.fixT <= 0) {
+      best.fixT = 0.5; h.swing = 0.2; sfx.clank();
+      this.burst(best.x - h.dir * 6, best.y - 10, 3, ['#ffffff', C.fireY], 40, 80, 2, 0.3);
+      if (Math.random() < 0.08) this.bubble(pick(['Fix fix fix!', 'Good as new!', 'Hammer time!']), h, h.x, h.y, -52, true, 1.1);
+    }
   }
   heroXp(n: number) {
     const h = this.hero;
@@ -585,7 +671,19 @@ export class Game {
       e.prog = di;
       if (di === 0) { this.reachGoal(e); return; }
       const n = this.grid.step(t.x, t.y);
+      const blocker = n && this.grid.occ[n.y * COLS + n.x] ? this.towers.find(o => o.tx === n.x && o.ty === n.y) : undefined;
       if (!n) { gx = tileCx(t.x); gy = tileCy(t.y) + 6; }
+      else if (blocker) {
+        // walk up to the structure and hack at it
+        gx = tileCx(t.x) + (n.x - t.x) * 10 + e.lx * 0.5; gy = tileCy(t.y) + 6 + (n.y - t.y) * 10 + e.ly * 0.4;
+        if (Math.hypot(gx - e.x, gy - e.y) < 3) {
+          e.moving = false;
+          if (n.x !== t.x) e.dir = n.x > t.x ? 1 : -1;
+          e.atkT -= dt;
+          if (e.atkT <= 0) { e.atkT = e.def.atkRate; e.swing = 0.25; this.damageTower(blocker, e.def.dmg * e.def.chop, e); }
+          return;
+        }
+      }
       else { gx = tileCx(n.x) + e.lx; gy = tileCy(n.y) + 6 + e.ly; }
     }
     const dx = gx - e.x, dy = gy - e.y, d = Math.hypot(dx, dy);
@@ -606,7 +704,8 @@ export class Game {
 
   updateTowers(dt: number) {
     for (const t of this.towers) {
-      t.anim -= dt; t.built = Math.max(0, t.built - dt);
+      t.anim -= dt; t.built = Math.max(0, t.built - dt); t.hurt -= dt;
+      if (t.hp < t.maxHp * 0.4 && Math.random() < dt * 3) this.parts.push({ x: t.x + (Math.random() - 0.5) * 14, y: t.y - 16, vx: 0, vy: -18, life: 0.9, max: 0.9, color: '#5a5450', size: 4, grav: 0 });
       if (t.kind === 'wall') continue;
       const L = this.levelStat(t);
       const cx = t.x, cy = t.y - 13;
@@ -763,6 +862,8 @@ export class Game {
     if (this.banner) { this.banner.t -= dt; if (this.banner.t <= 0) this.banner = null; }
     if (this.toast) { this.toast.t -= dt; if (this.toast.t <= 0) this.toast = null; }
     this.updateQueue(dt);
+    this.flowT -= dt;
+    if (this.flowDirty && this.flowT <= 0) this.refreshFlow();
     for (const e of this.enemies) e.slowF = 1;
     this.updateTowers(dt);
     for (const e of this.enemies) if (!e.dead) this.updateEnemy(e, dt);
@@ -864,6 +965,7 @@ export class Game {
     else if (k === 'f') this.speed = this.speed === 1 ? 2 : 1;
     else if (k === 'u' && this.sel) this.upgrade(this.sel);
     else if (k === 'x' && this.sel) this.sell(this.sel);
+    else if (k === 'r') { if (this.sel) this.repair(this.sel); else this.repairAll(); }
     else if (k === 'escape') { if (!this.cancel()) this.paused = !this.paused; }
     else if (k === 'p') this.paused = !this.paused;
   }
@@ -1052,7 +1154,17 @@ export class Game {
   drawTower(ctx: CanvasRenderingContext2D, t: Tower) {
     const pop = t.built > 0 ? 1 + t.built * 0.6 : 1;
     this.drawShadow(ctx, t.x, t.y, 13);
-    drawSpr(ctx, ART.towers[t.kind][t.lvl], t.x, t.y, { sx: pop, sy: 2 - pop });
+    const jx = t.hurt > 0 ? (Math.random() - 0.5) * 3 : 0;
+    drawSpr(ctx, ART.towers[t.kind][t.lvl], t.x + jx, t.y, { sx: pop, sy: 2 - pop, flash: t.hurt > 0.06 });
+    // level pips + health
+    for (let i = 0; i <= t.lvl; i++) { ctx.fillStyle = C.out; ctx.fillRect(t.x - 9 + i * 7, t.y + 1, 6, 5); ctx.fillStyle = C.gold; ctx.fillRect(t.x - 8 + i * 7, t.y + 2, 4, 3); }
+    if (t.hp < t.maxHp) {
+      const f = Math.max(0, t.hp / t.maxHp), bw = 22, bx = Math.round(t.x - bw / 2), by = Math.round(t.y + 8);
+      ctx.fillStyle = C.out; ctx.fillRect(bx - 1, by - 1, bw + 2, 5);
+      ctx.fillStyle = '#3a2a1a'; ctx.fillRect(bx, by, bw, 3);
+      ctx.fillStyle = f > 0.6 ? '#9be05a' : f > 0.3 ? '#f0c040' : '#ff5a3a'; ctx.fillRect(bx, by, Math.ceil(bw * f), 3);
+    }
+    if (this.sel === t) { ctx.strokeStyle = '#fff3a8'; ctx.lineWidth = 2; ctx.strokeRect(t.tx * TILE + 1, MAP_Y + t.ty * TILE + 1, TILE - 2, TILE - 2); }
     if (t.kind === 'wall') return;
     const c = CREW[t.kind];
     const throwing = t.anim > 0;
@@ -1061,9 +1173,6 @@ export class Game {
     drawSpr(ctx, spr, t.x + c.x, t.y + c.y + bob, { flip: t.face < 0 });
     if (t.kind === 'rock' && !throwing) drawSpr(ctx, ART.rock, t.x + c.x + t.face * 6, t.y + c.y - 18);
     if (t.kind === 'spear' && !throwing) drawSpr(ctx, ART.spear, t.x + c.x + t.face * 6, t.y + c.y - 14, { rot: -Math.PI / 2.4 * t.face, flip: t.face < 0 });
-    // level pips
-    for (let i = 0; i <= t.lvl; i++) { ctx.fillStyle = C.out; ctx.fillRect(t.x - 9 + i * 7, t.y + 1, 6, 5); ctx.fillStyle = C.gold; ctx.fillRect(t.x - 8 + i * 7, t.y + 2, 4, 3); }
-    if (this.sel === t) { ctx.strokeStyle = '#fff3a8'; ctx.lineWidth = 2; ctx.strokeRect(t.tx * TILE + 1, MAP_Y + t.ty * TILE + 1, TILE - 2, TILE - 2); }
   }
   drawEnemy(ctx: CanvasRenderingContext2D, e: Enemy) {
     const hopZ = e.hop > 0 ? Math.sin((0.45 - e.hop) / 0.45 * Math.PI) * 20 : 0;
@@ -1222,8 +1331,14 @@ export class Game {
         lines.slice(0, 2).forEach((l, i) => txt(ctx, l, ix, y + 27 + i * 13, 12, '#e8d8b8', 'left', null));
         if (L.dmg) txt(ctx, `DMG ${L.dmg}  RNG ${L.range}`, ix + 160, y + 10, 11, '#c8b090');
       } else {
+        const dmg = this.damagedTowers().length;
+        if (dmg) {
+          const c = this.repairAllCost();
+          ui.button(ctx, ix, y, 250, bh, `REPAIR ALL  ${c}`, () => this.repairAll(), { color: this.gold >= c ? '#2f6a8a' : '#4e443c', sub: `${dmg} damaged${this.touchMode ? '' : '  ·  R'}`, size: 15 });
+        } else {
         txt(ctx, this.touchMode ? 'Tap the map to move the Chief.' : 'Move the Chief: click, or WASD.', ix, y + 14, 12, '#c8b090', 'left', null);
         txt(ctx, this.touchMode ? 'Tap a tower to upgrade or sell it.' : 'Space: swing club   Q: stomp', ix, y + 32, 12, '#c8b090', 'left', null);
+        }
       }
     }
     // hero button
@@ -1267,21 +1382,31 @@ export class Game {
     ctx.save(); ctx.beginPath(); ctx.rect(9, y + 3, 50, bh - 6); ctx.clip();
     drawSpr(ctx, ART.towers[t.kind][t.lvl], 34, y + bh - 2, { sx: 0.8, sy: 0.8 });
     ctx.restore();
-    txt(ctx, `${L.name}`, 66, y + 13, 16, '#fff3a8');
-    txt(ctx, t.kind === 'wall' ? 'Level 1' : `Level ${t.lvl + 1}/3`, 66 + 0, y + 32, 12, '#c8b090');
-    if (t.kind !== 'wall') {
-      let stats = `DMG ${L.dmg}  RNG ${L.range}  ${(1 / L.rate).toFixed(1)}/s`;
-      if (L.splash) stats += `  SPLASH`;
+    txt(ctx, `${L.name}`, 66, y + 12, 16, '#fff3a8');
+    txt(ctx, `Lv ${t.lvl + 1}/3`, 286, y + 12, 12, '#c8b090', 'right');
+    // health bar
+    const f = Math.max(0, t.hp / t.maxHp);
+    ctx.fillStyle = '#21140c'; ctx.fillRect(66, y + 25, 130, 7);
+    ctx.fillStyle = f > 0.6 ? '#9be05a' : f > 0.3 ? '#f0c040' : '#ff5a3a'; ctx.fillRect(66, y + 25, Math.ceil(130 * f), 7);
+    txt(ctx, `${Math.ceil(t.hp)}/${t.maxHp}`, 202, y + 28, 11, '#e8d8b8');
+    let stats = '';
+    if (t.kind === 'wall') stats = L.thorns ? `Thorns: ${L.thorns} dmg per chop` : 'Upgrade for spikes!';
+    else {
+      stats = `DMG ${L.dmg}  RNG ${L.range}  ${(1 / L.rate).toFixed(1)}/s`;
+      if (L.splash) stats += '  SPLASH';
       if (L.slow) stats += `  SLOW ${Math.round(L.slow * 100)}%`;
-      txt(ctx, stats, 130, y + 32, 12, '#e8d8b8');
     }
+    txt(ctx, stats, 66, y + 43, 11, '#c8b090', 'left', null);
     const next = def.levels[t.lvl + 1];
     if (next) {
       const ok = this.gold >= next.cost;
-      ui.button(ctx, 340, y + 2, 150, bh - 4, `UPGRADE ${next.cost}`, () => this.upgrade(t), { enabled: true, color: ok ? '#3f7a2a' : '#4e443c', sub: ok ? next.name : `need ${next.cost - this.gold} more` });
-    } else txt(ctx, 'MAX LEVEL', 415, y + bh / 2, 14, C.gold, 'center');
-    ui.button(ctx, 496, y + 2, 84, bh - 4, 'SELL', () => this.sell(t), { sub: `+${Math.floor(t.spent * 0.7)}` });
-    ui.button(ctx, 586, y + 2, 36, bh - 4, '×', () => { this.sel = null; }, { size: 20 });
+      ui.button(ctx, 296, y + 2, 128, bh - 4, `UPGRADE ${next.cost}`, () => this.upgrade(t), { color: ok ? '#3f7a2a' : '#4e443c', sub: ok ? next.name : `need ${next.cost - this.gold} more`, size: 15 });
+    } else txt(ctx, 'MAX LEVEL', 360, y + bh / 2, 14, C.gold, 'center');
+    const rc = this.repairCost(t);
+    if (rc) ui.button(ctx, 428, y + 2, 96, bh - 4, `REPAIR ${rc}`, () => this.repair(t), { color: this.gold >= rc ? '#2f6a8a' : '#4e443c', sub: 'R', size: 14 });
+    else txt(ctx, 'Healthy', 476, y + bh / 2, 13, '#9be05a', 'center');
+    ui.button(ctx, 528, y + 2, 58, bh - 4, 'SELL', () => this.sell(t), { sub: `+${this.sellValue(t)}`, size: 14 });
+    ui.button(ctx, 590, y + 2, 34, bh - 4, '×', () => { this.sel = null; }, { size: 20 });
   }
 
   // ================================================================ overlays

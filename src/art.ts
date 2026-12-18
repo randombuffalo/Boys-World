@@ -266,13 +266,32 @@ function towerBase(kind: string, lvl: number): Sprite {
   return mk(20, 28, 10, 26, p => {
     switch (kind) {
       case 'wall': {
+        if (lvl === 2) {
+          // stone wall: stacked blocks with mossy top
+          p.ell(10, 24, 9, 2.5, C.rockD);
+          for (let row = 0; row < 4; row++) {
+            const y0 = 21 - row * 4, off = row % 2 ? 2 : 0;
+            for (let bx = 1 + off; bx < 19; bx += 5) {
+              p.rect(bx, y0, 4, 3, row % 2 ? C.rock : C.rockL); p.px(bx, y0 + 2, C.rockD); p.px(bx + 3, y0 + 2, C.rockD);
+            }
+          }
+          p.rect(2, 9, 16, 1, C.moss); p.px(4, 10, C.moss); p.px(13, 10, C.moss);
+          for (let i = 0; i < 4; i++) { p.px(3 + i * 5, 8, C.metalL); p.px(3 + i * 5, 7, C.metal); }
+          break;
+        }
         p.ell(10, 24, 8, 2.5, C.woodD);
         const hs = [9, 11, 8, 10, 9];
         for (let i = 0; i < 5; i++) {
           const x = 3 + i * 3.2, h = hs[i];
           p.rect(x, 25 - h, 2, h, i % 2 ? C.wood : C.woodL); p.px(x, 24 - h, C.woodL); p.px(x + 1, 25 - h, C.wood);
+          if (lvl === 1) { p.px(x, 23 - h, C.metalL); p.px(x, 22 - h, C.metal); }
         }
         p.rect(2, 19, 16, 1, C.cloth); p.px(5, 21, C.bone); p.rect(13, 21, 3, 3, C.wood); p.px(14, 22, C.metalD);
+        if (lvl === 1) {
+          // sideways spikes
+          for (const sy of [17, 21]) { p.line(0, sy, 2, sy, C.metal); p.line(17, sy - 1, 19, sy - 1, C.metal); }
+          p.rect(2, 15, 16, 1, C.metalD);
+        }
         break;
       }
       case 'spear': {

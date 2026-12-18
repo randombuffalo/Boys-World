@@ -22,6 +22,13 @@ Pushing to `main` deploys to GitHub Pages via `.github/workflows/deploy.yml`
   He fights vikings near his post on his own, Space swings his club, and **STOMP**
   stuns everything nearby. If he falls he respawns after 12 seconds; the game only
   ends when the shinies run out.
+- **Structures take damage.** Every wall and tower has health. Vikings weigh walking
+  your maze against chopping through it: a structure counts as `1 + hp/8` extra tiles
+  of walking, so long mazes of flimsy walls get hacked open (and damaged walls attract
+  even more choppers). Upgrade walls (Junk → Spiked → Stone; spikes hurt choppers),
+  pay to **repair** (cost scales with damage; `R`), or park the Chief next to a
+  structure and he patches it for free while no vikings are around. Damaged structures
+  sell for less.
 - **Waves** never start on their own: press NEXT WAVE (or Enter) when you're ready.
 - **Gold** comes from bonks, clearing waves, and calling a wave while vikings are still on the field.
   Spend it on more towers or on upgrades (3 levels each).
@@ -30,13 +37,13 @@ Pushing to `main` deploys to GitHub Pages via `.github/workflows/deploy.yml`
 
 | Tower | Role |
 | --- | --- |
-| Junk Wall | Cheap blocker for mazing |
+| Junk Wall | Cheap blocker for mazing; upgrades to Spiked and Stone Wall |
 | Spear Chucker | Fast single target |
 | Firepot Lobber | Splash, ignores armor |
 | Bog Shaman | Slows + chain zaps |
 | Rock Gang | Short range, heavy hit, knockback, ignores armor |
 
-Keyboard: `WASD`/arrows move the Chief, `Space` swing, `Q` stomp, `1`–`5` towers, `Enter` next wave, `F` speed, `U` upgrade, `X` sell, `Esc` cancel/pause.
+Keyboard: `WASD`/arrows move the Chief, `Space` swing, `Q` stomp, `1`–`5` towers, `Enter` next wave, `F` speed, `U` upgrade, `R` repair (selected, or all), `X` sell, `Esc` cancel/pause.
 
 ## Code map
 

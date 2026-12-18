@@ -44,6 +44,9 @@ class Heap {
 export class Grid {
   k = new Uint8Array(N);
   occ = new Uint8Array(N);
+  /** Extra path cost (in tiles) for vikings to chop through the structure on a tile. */
+  chop = new Float64Array(N);
+  /** Viking flow field: distance to camp, where structures count as passable at their chop cost. */
   dist: Float64Array;
   spawns: SpawnGroup[] = [];
   goals: Pt[] = [];
@@ -80,7 +83,7 @@ export class Grid {
       else dy = 1;
       this.spawns.push({ tiles, boat, dx, dy });
     }
-    this.dist = this.flow();
+    this.dist = this.chopFlow();
   }
 
   inb(x: number, y: number) { return x >= 0 && y >= 0 && x < COLS && y < ROWS; }
@@ -120,21 +123,49 @@ export class Grid {
     return d;
   }
 
+  /** Tile vikings can stand on or hack their way into. Structures may only be entered orthogonally. */
+  private passable(x: number, y: number) { return this.baseWalk(x, y); }
+
+  /** Flow field used by vikings: structures are passable at their chop cost. */
+  chopFlow(): Float64Array {
+    const d = new Float64Array(N).fill(Infinity);
+    const h = new Heap();
+    for (const g of this.goals) { const i = g.y * COLS + g.x; d[i] = 0; h.push(i, 0); }
+    while (h.size) {
+      const [i, di] = h.pop();
+      if (di > d[i]) continue;
+      const x = i % COLS, y = (i / COLS) | 0;
+      const enter = this.occ[i] ? this.chop[i] : 0; // cost to move INTO tile i
+      for (const [dx, dy] of DIRS) {
+        const nx = x + dx, ny = y + dy;
+        if (!this.passable(nx, ny)) continue;
+        const n = ny * COLS + nx;
+        const diag = dx !== 0 && dy !== 0;
+        if (diag && (this.occ[i] || this.occ[n] || !this.walk(x + dx, y) || !this.walk(x, y + dy))) continue;
+        const nd = di + (diag ? 1.414 : 1) + enter;
+        if (nd < d[n]) { d[n] = nd; h.push(n, nd); }
+      }
+    }
+    return d;
+  }
+
   spawnsOk(d: Float64Array) {
     return this.spawns.every(s => s.tiles.some(t => isFinite(d[t.y * COLS + t.x])));
   }
 
-  /** Best next tile from (x,y) toward the goal, or null if at goal / stuck. */
+  /** Best next tile from (x,y) toward the goal, or null if at goal / stuck. May be a structure to chop. */
   step(x: number, y: number, d = this.dist): Pt | null {
     const here = d[y * COLS + x];
     if (here === 0) return null;
+    const cur = y * COLS + x;
     let best: Pt | null = null, bv = Infinity;
     for (const [dx, dy] of DIRS) {
       const nx = x + dx, ny = y + dy;
-      if (!this.walk(nx, ny)) continue;
+      if (!this.baseWalk(nx, ny)) continue;
+      const n = ny * COLS + nx;
       const diag = dx !== 0 && dy !== 0;
-      if (diag && (!this.walk(x + dx, y) || !this.walk(x, y + dy))) continue;
-      const v = d[ny * COLS + nx] + (diag ? 1.414 : 1);
+      if (diag && (this.occ[n] || this.occ[cur] || !this.walk(x + dx, y) || !this.walk(x, y + dy))) continue;
+      const v = d[n] + (diag ? 1.414 : 1) + (this.occ[n] ? this.chop[n] : 0);
       if (v < bv) { bv = v; best = { x: nx, y: ny }; }
     }
     return isFinite(bv) ? best : null;
