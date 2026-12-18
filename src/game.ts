@@ -6,7 +6,8 @@ import {
 import { LEVELS, type LevelDef } from './levels';
 import { Grid, K, type Pt } from './grid';
 import { ART, C, drawSpr, renderMap, type Sprite } from './art';
-import { sfx } from './audio';
+import { sfx, vol } from './audio';
+import { playMusic, duckMusic } from './music';
 import { UI, txt, panel, wrap, FONT, fs } from './ui';
 
 export interface AppApi {
@@ -14,8 +15,6 @@ export interface AppApi {
   complete(level: number, stars: number): void;
   toLevels(): void;
   startLevel(i: number): void;
-  toggleMute(): void;
-  muted(): boolean;
 }
 
 interface Enemy {
@@ -843,7 +842,18 @@ export class Game {
   }
 
   // ================================================================ main update
+  /** Which music fits right now: sneaky while building, chiptune during waves, war drums for the Jarl, silence at the end. */
+  musicNow() {
+    if (this.over) return null;
+    const boss = this.def.waves.findIndex(w => w.some(g => g.e === 'jarl'));
+    if (boss >= 0 && this.wave >= boss) return 'boss' as const;
+    // Sneaky Swamp while you build: before the first wave and between cleared waves
+    if (this.wave < 0 || this.waitingForGong()) return 'build' as const;
+    return 'level' as const;
+  }
   update(dtReal: number) {
+    playMusic(this.musicNow());
+    duckMusic(this.paused ? 0.35 : 1);
     if (this.paused || this.intro) { this.time += dtReal * 0.2; return; }
     if (this.over) { this.overT += dtReal; this.updateFx(dtReal); return; }
     const steps = this.speed;
@@ -1295,8 +1305,9 @@ export class Game {
     if (this.waitingForGong()) txt(ctx, 'Build up, then hit NEXT WAVE', 740, 14, 14, '#fff3a8', 'center');
     // mute + pause
     const mx = W - 70;
-    panel(ctx, mx, 2, 30, 24, '#5e4028'); txt(ctx, this.app.muted() ? '×' : '♪', mx + 15, 14, 16, '#fff6e0', 'center');
-    ui.area(mx, 0, 32, MAP_Y, () => this.app.toggleMute());
+    panel(ctx, mx, 2, 30, 24, vol.musicOn() ? '#5e4028' : '#3e342c'); txt(ctx, '♪', mx + 15, 14, 16, vol.musicOn() ? '#fff6e0' : '#8a8078', 'center');
+    if (!vol.musicOn()) { ctx.strokeStyle = '#ff7060'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(mx + 6, 22); ctx.lineTo(mx + 24, 6); ctx.stroke(); }
+    ui.area(mx, 0, 32, MAP_Y, () => vol.setMusicOn(!vol.musicOn()));
     panel(ctx, W - 36, 2, 30, 24, '#5e4028');
     ctx.fillStyle = '#fff6e0'; ctx.fillRect(W - 26, 8, 3, 12); ctx.fillRect(W - 19, 8, 3, 12);
     ui.area(W - 38, 0, 38, MAP_Y, () => { if (!this.over) { this.intro = false; this.paused = !this.paused; } });
@@ -1450,14 +1461,28 @@ export class Game {
   }
   drawPause(ctx: CanvasRenderingContext2D, ui: UI) {
     this.dim(ctx);
-    const w = 300, h = 260, x = W / 2 - w / 2, y = 150;
+    const w = 360, h = 340, x = W / 2 - w / 2, y = 120;
     ui.area(0, 0, W, H, () => { });
     panel(ctx, x, y, w, h, '#4a3222');
     txt(ctx, 'Paused', W / 2, y + 32, 30, '#fff3a8', 'center', C.out, 700);
-    ui.button(ctx, x + 40, y + 64, w - 80, 40, 'Resume', () => { this.paused = false; });
-    ui.button(ctx, x + 40, y + 112, w - 80, 40, 'Restart level', () => this.app.startLevel(this.level));
-    ui.button(ctx, x + 40, y + 160, w - 80, 40, 'Level select', () => this.app.toLevels());
-    ui.button(ctx, x + 40, y + 208, w - 80, 36, this.app.muted() ? 'Sound: off' : 'Sound: on', () => this.app.toggleMute(), { size: 14 });
+    ui.button(ctx, x + 40, y + 62, w - 80, 40, 'Resume', () => { this.paused = false; });
+    ui.button(ctx, x + 40, y + 108, w - 80, 40, 'Restart level', () => this.app.startLevel(this.level));
+    ui.button(ctx, x + 40, y + 154, w - 80, 40, 'Level select', () => this.app.toLevels());
+    this.volumeRow(ctx, ui, x + 24, y + 214, w - 48, 'Music', vol.musicOn() ? vol.music() : 0, v => vol.setMusic(v), () => vol.setMusicOn(!vol.musicOn()));
+    this.volumeRow(ctx, ui, x + 24, y + 270, w - 48, 'Sound effects', vol.sfx(), v => { vol.setSfx(v); sfx.chuckle(); });
+  }
+  /** Label, then [-] [bar] [+]. Tapping the bar sets the level directly. */
+  volumeRow(ctx: CanvasRenderingContext2D, ui: UI, x: number, y: number, w: number, label: string, v: number, set: (v: number) => void, toggle?: () => void) {
+    txt(ctx, label, x, y, 14, '#e8d8b8');
+    txt(ctx, v > 0 ? `${Math.round(v * 100)}%` : 'off', x + w, y, 14, v > 0 ? C.gold : '#8a8078', 'right');
+    const by = y + 12, bh = 36, bx = x + 48, bw = w - 96;
+    ui.button(ctx, x, by, 42, bh, '−', () => set(v - 0.1), { size: 20 });
+    ui.button(ctx, x + w - 42, by, 42, bh, '+', () => set(v + 0.1), { size: 20 });
+    ctx.fillStyle = '#21140c'; ctx.fillRect(bx, by + 12, bw, 12);
+    ctx.fillStyle = C.gold; ctx.fillRect(bx, by + 12, Math.round(bw * v), 12);
+    for (let i = 1; i < 10; i++) { ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(bx + Math.round(bw * i / 10), by + 12, 1, 12); }
+    ui.area(bx, by, bw, bh, () => { const f = (ui.hoverX - bx) / bw; set(Math.round(Math.max(0, Math.min(1, f)) * 10) / 10); });
+    if (toggle) ui.area(x, y - 10, 160, 20, toggle);
   }
   drawOver(ctx: CanvasRenderingContext2D, ui: UI) {
     this.dim(ctx, 0.6);

@@ -53,7 +53,7 @@ progress. Pages must be set once to Settings → Pages → Source: **GitHub Acti
 | Bog Shaman | Slows + chain zaps |
 | Rock Gang | Short range, heavy hit, knockback, ignores armor |
 
-Keyboard: `WASD`/arrows move the Chief, `Space` swing, `Q` stomp, `1`–`5` towers, `Enter` next wave, `F` speed, `U` upgrade, `R` repair (selected, or all), `X` sell, `Esc` cancel/pause.
+Keyboard: `WASD`/arrows move the Chief, `Space` swing, `Q` stomp, `1`–`5` towers, `Enter` next wave, `F` speed, `U` upgrade, `R` repair (selected, or all), `X` sell, `Esc` cancel/pause. The ♪ button toggles music; the pause menu has music and sound-effect volume.
 
 ## Code map
 
@@ -61,6 +61,8 @@ Keyboard: `WASD`/arrows move the Chief, `Space` swing, `Q` stomp, `1`–`5` towe
 - `src/levels.ts`: ASCII maps and wave lists for each level
 - `src/grid.ts`: map parsing, flow-field pathfinding, path-blocking checks
 - `src/art.ts`: all pixel art, drawn in code (no image files)
-- `src/audio.ts`: synthesized sound effects and goblin/viking voices (no audio files)
+- `src/audio.ts`: synthesized sound effects and goblin/viking voices (no audio files), volume settings
+- `src/music.ts`: synthesized music: Goblin Camp Jig (menus), Sneaky Swamp (building),
+  Chiptune Raid (waves), Viking War Drums (the Jarl's wave)
 - `src/game.ts`: game rules, update loop, rendering, HUD
 - `src/main.ts`: boot, input, title and level-select screens

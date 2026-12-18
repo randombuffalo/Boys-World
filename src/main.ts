@@ -3,7 +3,8 @@ import { W, H, MAP_Y } from './consts';
 import { LEVELS } from './levels';
 import { Grid } from './grid';
 import { ART, C, buildArt, drawSpr, renderMap } from './art';
-import { initAudio, isMuted, setMuted, sfx } from './audio';
+import { initAudio, sfx, vol } from './audio';
+import { playMusic } from './music';
 import { UI, txt, panel } from './ui';
 import { Game, type AppApi } from './game';
 import { CHANNEL, KEY } from './channel';
@@ -28,8 +29,7 @@ class App implements AppApi {
     this.titleBg = renderMap(new Grid(LEVELS[0].map), false, 77);
     for (let i = 0; i < 6; i++) this.marchers.push({ x: -40 - i * 46, y: 470 + (i % 2) * 8, k: i % 4, f: 0 });
   }
-  muted() { return isMuted(); }
-  toggleMute() { setMuted(!isMuted()); }
+
   complete(level: number, stars: number) {
     this.save.stars[level] = Math.max(this.save.stars[level] || 0, stars);
     this.save.unlocked = Math.max(this.save.unlocked, Math.min(LEVELS.length, level + 2));
@@ -47,6 +47,7 @@ class App implements AppApi {
     this.ui.begin();
     ctx.imageSmoothingEnabled = false;
     if (this.scene === 'game' && this.game) { this.game.render(ctx); return; }
+    playMusic('menu');
     // shared backdrop
     ctx.fillStyle = '#14110f'; ctx.fillRect(0, 0, W, H);
     ctx.drawImage(this.titleBg, 0, MAP_Y + 20);
@@ -56,6 +57,7 @@ class App implements AppApi {
       drawSpr(ctx, fr, m.x, m.y - Math.abs(Math.sin(m.f * Math.PI)) * 2, { sx: 1.4, sy: 1.4 });
     }
     if (this.scene === 'title') this.renderTitle(ctx); else this.renderLevels(ctx);
+    this.ui.button(ctx, W - 150, 10, 140, 40, vol.musicOn() ? '♪ Music: on' : '♪ Music: off', () => vol.setMusicOn(!vol.musicOn()), { size: 14 });
     if (CHANNEL) {
       panel(ctx, 10, 10, 150, 34, '#c0602a', '#3a1a0a', '#ffa060');
       txt(ctx, CHANNEL.toUpperCase() + ' BUILD', 85, 27, 16, '#fff6e0', 'center');

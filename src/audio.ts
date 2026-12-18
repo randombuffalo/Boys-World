@@ -3,10 +3,20 @@ import { KEY } from './channel';
 // Voices use a tiny formant synth: a buzzy source + an "h" breath, through vowel filters.
 
 let ac: AudioContext | null = null;
-let master: GainNode;
+let master: GainNode; // sound effects
+let musicBus: GainNode; // music
 let noiseBuf: AudioBuffer;
-let muted = localStorage.getItem(KEY('gh.muted')) === '1';
 const last: Record<string, number> = {};
+
+// Settings (0..1), remembered per browser. Older saves had a single "muted" flag.
+const num = (k: string, d: number) => { try { const v = parseFloat(localStorage.getItem(KEY(k)) ?? ''); return isFinite(v) ? Math.min(1, Math.max(0, v)) : d; } catch { return d; } };
+const save = (k: string, v: string) => { try { localStorage.setItem(KEY(k), v); } catch { /* private mode */ } };
+const legacyMuted = (() => { try { return localStorage.getItem(KEY('gh.muted')) === '1'; } catch { return false; } })();
+let sfxVol = num('gh.sfxVol', legacyMuted ? 0 : 0.8);
+let musicVol = num('gh.musicVol', 0.6);
+let musicOn = (() => { try { return localStorage.getItem(KEY('gh.musicOn')) !== '0'; } catch { return true; } })();
+const SFX_GAIN = 0.7, MUSIC_GAIN = 0.45;
+const readyHooks: (() => void)[] = [];
 
 export function initAudio() {
   if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
@@ -15,19 +25,39 @@ export function initAudio() {
   ac = new Ctor();
   const comp = ac.createDynamicsCompressor();
   comp.threshold.value = -14; comp.ratio.value = 6;
-  master = ac.createGain(); master.gain.value = muted ? 0 : 0.55;
-  master.connect(comp); comp.connect(ac.destination);
+  master = ac.createGain(); master.gain.value = sfxVol * SFX_GAIN;
+  musicBus = ac.createGain(); musicBus.gain.value = musicOn ? musicVol * MUSIC_GAIN : 0;
+  master.connect(comp); musicBus.connect(comp); comp.connect(ac.destination);
   noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
   const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  readyHooks.forEach(f => f());
 }
-export function isMuted() { return muted; }
-export function setMuted(m: boolean) {
-  muted = m; localStorage.setItem(KEY('gh.muted'), m ? '1' : '0');
-  if (ac) master.gain.setTargetAtTime(m ? 0 : 0.55, ac.currentTime, 0.02);
-}
+/** Run once the audio context exists (it needs a user tap/click first). */
+export function onAudioReady(f: () => void) { readyHooks.push(f); if (ac) f(); }
+export function audioParts() { return ac ? { ac, music: musicBus, noise: noiseBuf } : null; }
+
+export const vol = {
+  sfx: () => sfxVol,
+  music: () => musicVol,
+  musicOn: () => musicOn,
+  setSfx(v: number) {
+    sfxVol = Math.min(1, Math.max(0, Math.round(v * 10) / 10)); save('gh.sfxVol', String(sfxVol));
+    if (ac) master.gain.setTargetAtTime(sfxVol * SFX_GAIN, ac.currentTime, 0.02);
+  },
+  setMusic(v: number) {
+    musicVol = Math.min(1, Math.max(0, Math.round(v * 10) / 10)); save('gh.musicVol', String(musicVol));
+    if (musicVol > 0 && !musicOn) { musicOn = true; save('gh.musicOn', '1'); }
+    if (ac) musicBus.gain.setTargetAtTime(musicOn ? musicVol * MUSIC_GAIN : 0, ac.currentTime, 0.05);
+  },
+  setMusicOn(on: boolean) {
+    musicOn = on; save('gh.musicOn', on ? '1' : '0');
+    if (on && musicVol === 0) { musicVol = 0.6; save('gh.musicVol', '0.6'); }
+    if (ac) musicBus.gain.setTargetAtTime(musicOn ? musicVol * MUSIC_GAIN : 0, ac.currentTime, 0.05);
+  },
+};
 
 function ok(name: string, ms: number) {
-  if (!ac || muted) return false;
+  if (!ac || sfxVol <= 0) return false;
   const t = performance.now();
   if (last[name] && t - last[name] < ms) return false;
   last[name] = t; return true;
