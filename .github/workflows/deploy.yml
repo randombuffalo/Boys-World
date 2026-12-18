@@ -1,4 +1,10 @@
 name: Deploy to GitHub Pages
+# Builds BOTH branches into one Pages site:
+#   main    -> https://<user>.github.io/<repo>/
+#   staging -> https://<user>.github.io/<repo>/staging/
+# Runs on pushes to main, and is dispatched (on main) by staging-trigger.yml
+# whenever staging is pushed, because the github-pages environment only
+# accepts deployments from the default branch.
 on:
   push:
     branches: [main]
@@ -15,12 +21,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - run: npm run build
+      - name: Build live game (main)
+        run: npm ci && npm run build
+      - name: Does a staging branch exist?
+        id: stg
+        run: |
+          if git ls-remote --exit-code --heads origin staging >/dev/null; then echo "exists=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.stg.outputs.exists == 'true'
+        with:
+          ref: staging
+          path: staging-src
+      - name: Build staging game into /staging/
+        if: steps.stg.outputs.exists == 'true'
+        working-directory: staging-src
+        run: |
+          npm ci
+          npx tsc --noEmit
+          VITE_CHANNEL=staging npx vite build --outDir ../dist/staging --emptyOutDir
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

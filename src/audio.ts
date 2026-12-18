@@ -1,10 +1,11 @@
+import { KEY } from './channel';
 // All sound is synthesized with WebAudio — no audio files.
 // Voices use a tiny formant synth: a buzzy source + an "h" breath, through vowel filters.
 
 let ac: AudioContext | null = null;
 let master: GainNode;
 let noiseBuf: AudioBuffer;
-let muted = localStorage.getItem('gh.muted') === '1';
+let muted = localStorage.getItem(KEY('gh.muted')) === '1';
 const last: Record<string, number> = {};
 
 export function initAudio() {
@@ -21,7 +22,7 @@ export function initAudio() {
 }
 export function isMuted() { return muted; }
 export function setMuted(m: boolean) {
-  muted = m; localStorage.setItem('gh.muted', m ? '1' : '0');
+  muted = m; localStorage.setItem(KEY('gh.muted'), m ? '1' : '0');
   if (ac) master.gain.setTargetAtTime(m ? 0 : 0.55, ac.currentTime, 0.02);
 }
 

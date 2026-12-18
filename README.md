@@ -11,8 +11,18 @@ npm run dev        # local dev server with hot reload
 npm run build      # production build into dist/
 ```
 
-Pushing to `main` deploys to GitHub Pages via `.github/workflows/deploy.yml`
-(enable it once in the repo: Settings → Pages → Source: **GitHub Actions**).
+## Live and staging
+
+| Branch | URL |
+| --- | --- |
+| `main` | https://randombuffalo.github.io/Boys-World/ |
+| `staging` | https://randombuffalo.github.io/Boys-World/staging/ |
+
+Workflow: put changes on `staging`, play-test them at `/staging/`, then merge
+`staging` into `main` to ship. Every push to either branch rebuilds the whole
+site (see `.github/workflows/deploy.yml`). The staging build shows a
+"STAGING BUILD" badge and keeps its own saves, so testing never touches live
+progress. Pages must be set once to Settings → Pages → Source: **GitHub Actions**.
 
 ## How it plays
 

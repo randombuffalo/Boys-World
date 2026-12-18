@@ -6,10 +6,11 @@ import { ART, C, buildArt, drawSpr, renderMap } from './art';
 import { initAudio, isMuted, setMuted, sfx } from './audio';
 import { UI, txt, panel } from './ui';
 import { Game, type AppApi } from './game';
+import { CHANNEL, KEY } from './channel';
 
 interface Save { unlocked: number; stars: number[] }
 function loadSave(): Save {
-  try { const s = JSON.parse(localStorage.getItem('gh.save') || ''); if (s && typeof s.unlocked === 'number') return s; } catch { /* fresh */ }
+  try { const s = JSON.parse(localStorage.getItem(KEY('gh.save')) || ''); if (s && typeof s.unlocked === 'number') return s; } catch { /* fresh */ }
   return { unlocked: 1, stars: [0, 0, 0, 0, 0] };
 }
 
@@ -32,7 +33,7 @@ class App implements AppApi {
   complete(level: number, stars: number) {
     this.save.stars[level] = Math.max(this.save.stars[level] || 0, stars);
     this.save.unlocked = Math.max(this.save.unlocked, Math.min(LEVELS.length, level + 2));
-    localStorage.setItem('gh.save', JSON.stringify(this.save));
+    localStorage.setItem(KEY('gh.save'), JSON.stringify(this.save));
   }
   toLevels() { this.scene = 'levels'; this.game = null; }
   startLevel(i: number) { this.game = new Game(i, this); this.game.touchMode = this.touch; this.scene = 'game'; sfx.chuckle(); }
@@ -55,6 +56,10 @@ class App implements AppApi {
       drawSpr(ctx, fr, m.x, m.y - Math.abs(Math.sin(m.f * Math.PI)) * 2, { sx: 1.4, sy: 1.4 });
     }
     if (this.scene === 'title') this.renderTitle(ctx); else this.renderLevels(ctx);
+    if (CHANNEL) {
+      panel(ctx, 10, 10, 150, 34, '#c0602a', '#3a1a0a', '#ffa060');
+      txt(ctx, CHANNEL.toUpperCase() + ' BUILD', 85, 27, 16, '#fff6e0', 'center');
+    }
   }
   renderTitle(ctx: CanvasRenderingContext2D) {
     const bob = Math.sin(this.t * 2) * 4;
@@ -97,7 +102,7 @@ class App implements AppApi {
     });
     this.ui.button(ctx, 20, H - 70, 120, 48, '← Back', () => { this.scene = 'title'; });
     if (this.save.unlocked < LEVELS.length)
-      this.ui.button(ctx, W - 230, H - 70, 210, 48, 'Unlock all (playtest)', () => { this.save.unlocked = LEVELS.length; localStorage.setItem('gh.save', JSON.stringify(this.save)); }, { size: 13 });
+      this.ui.button(ctx, W - 230, H - 70, 210, 48, 'Unlock all (playtest)', () => { this.save.unlocked = LEVELS.length; localStorage.setItem(KEY('gh.save'), JSON.stringify(this.save)); }, { size: 13 });
   }
 
   tap(x: number, y: number, touch: boolean) {
@@ -115,6 +120,7 @@ class App implements AppApi {
 }
 
 async function boot() {
+  if (CHANNEL) document.title = `[${CHANNEL.toUpperCase()}] ${document.title}`;
   const canvas = document.getElementById('c') as HTMLCanvasElement;
   canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext('2d')!;
