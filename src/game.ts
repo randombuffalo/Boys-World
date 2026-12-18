@@ -1,0 +1,1252 @@
+import {
+  W, H, COLS, ROWS, TILE, MAP_Y, BAR_Y, BAR_H, TOWERS, TOWER_ORDER, ENEMIES, HERO, START_SHINIES,
+  type TowerKind, type EnemyKind, type EnemyDef,
+} from './consts';
+import { LEVELS, type LevelDef } from './levels';
+import { Grid, K, type Pt } from './grid';
+import { ART, C, drawSpr, renderMap, type Sprite } from './art';
+import { sfx } from './audio';
+import { UI, txt, panel, wrap, FONT } from './ui';
+
+export interface AppApi {
+  ui: UI;
+  complete(level: number, stars: number): void;
+  toLevels(): void;
+  startLevel(i: number): void;
+  toggleMute(): void;
+  muted(): boolean;
+}
+
+interface Enemy {
+  kind: EnemyKind; def: EnemyDef; frames: Sprite[];
+  x: number; y: number; hp: number; maxHp: number; armor: number;
+  dir: number; walkT: number; flash: number; stun: number; slowF: number; slowBark: boolean;
+  engaged: boolean; atkT: number; swing: number; lx: number; ly: number;
+  kb: number; kbx: number; kby: number; prog: number; dead: boolean;
+  carried: boolean; angry: boolean; entry: Pt; hop: number; horned: boolean; moving: boolean;
+}
+interface Tower { kind: TowerKind; lvl: number; tx: number; ty: number; x: number; y: number; cd: number; spent: number; anim: number; face: number; built: number }
+interface Proj { kind: 'spear' | 'pot' | 'rock'; x: number; y: number; sx: number; sy: number; ex: number; ey: number; t: number; dur: number; target: Enemy | null; dmg: number; splash: number; knock: number; arc: number; pierce: boolean; ang: number }
+interface Part { x: number; y: number; vx: number; vy: number; life: number; max: number; color: string; size: number; grav: number; kind?: 'coin' | 'ring' | 'smoke' }
+interface FText { x: number; y: number; text: string; color: string; life: number; size: number }
+interface Bubble { x: number; y: number; text: string; life: number; follow: { x: number; y: number } | null; oy: number; goblin: boolean }
+interface Corpse { spr: Sprite; x: number; y: number; vx: number; vy: number; rot: number; vr: number; ground: number; life: number; flip: boolean; bounced: boolean; sound?: boolean }
+interface Zap { pts: Pt[]; life: number }
+interface Ring { x: number; y: number; r: number; max: number; life: number; color: string }
+interface Boat { s: number; x: number; y: number; ty: number; state: 'in' | 'wait' | 'out'; idle: number }
+interface QItem { t: number; e: EnemyKind; s: number }
+interface Light { x: number; y: number; r: number; life: number }
+
+const BARKS = {
+  spawn: ['SKÅL!', 'For Odin!', 'Plunder time!', 'Where\'s the loot?', 'I smell shinies!', 'RAAAH!', 'Onward, lads!', 'Who stole my mead?', 'Is this the way?'],
+  fire: ['MY BEARD!', 'Hot hot hot!', 'Not the beard!', 'Ow! Spicy!'],
+  slow: ['Ew, bog!', 'My boots!', 'Sticky!', 'Smells like goblin!'],
+  hero: ['Tiny green man!', 'Come here, pickle!', 'Fight me, shrub!', 'Ha! A snack!'],
+  steal: ['Mine now!', 'Shiny!', 'Ha ha ha!', 'Ooh, sparkly!'],
+  die: ['Oof!', 'Ow.', 'Tell mum...', 'Valhalla, here I—', 'Not fair!', 'Ouchie.'],
+  goblin: ['hehehe', 'heh heh!', 'hehe!', 'kekeke', 'hee hee!'],
+  chief: ['Me smash!', 'Bonk time!', 'Shinies is OURS!', 'Hehehe!', 'Go home, beardies!'],
+  hey: ['HEY!', 'Our shinies!', 'Give it back!'],
+};
+const pick = <T,>(a: T[]) => a[(Math.random() * a.length) | 0];
+const dist = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y);
+const tileCx = (tx: number) => tx * TILE + TILE / 2;
+const tileCy = (ty: number) => MAP_Y + ty * TILE + TILE / 2;
+
+const CREW: Record<TowerKind, { x: number; y: number }> = {
+  wall: { x: 0, y: 0 }, spear: { x: 0, y: -27 }, fire: { x: -12, y: -1 }, shaman: { x: 11, y: 0 }, rock: { x: 0, y: -18 },
+};
+
+export class Game {
+  def: LevelDef; grid: Grid; bg: HTMLCanvasElement;
+  gold: number; shinies = START_SHINIES;
+  wave = -1; cleared = -1; waveTime = 0; queue: QItem[] = []; countdown: number | null = null; spawnRot = 0;
+  enemies: Enemy[] = []; towers: Tower[] = []; projs: Proj[] = []; parts: Part[] = []; texts: FText[] = [];
+  bubbles: Bubble[] = []; corpses: Corpse[] = []; zaps: Zap[] = []; rings: Ring[] = []; boats: Boat[] = []; lights: Light[] = [];
+  hero = {
+    x: 0, y: 0, hp: HERO.hp, maxHp: HERO.hp, lvl: 1, xp: 0, alive: true, respawn: 0, atkT: 0, swing: 0,
+    rx: 0, ry: 0, path: [] as Pt[], dir: 1, walkT: 0, flash: 0, stompCd: 0, lastHurt: 0, moving: false, target: null as Enemy | null,
+  };
+  camp = { x: 0, y: 0, shake: 0 };
+  speed = 1; paused = false; intro = true; over: null | 'win' | 'lose' = null; overT = 0; stars = 0;
+  build: TowerKind | null = null; sel: Tower | null = null;
+  ghost: { tx: number; ty: number; ok: boolean; why: string } | null = null;
+  hoverTile: Pt | null = null;
+  shake = 0; time = 0; chuckleT = 5; barkCd = 0; banner: { text: string; sub: string; t: number } | null = null;
+  toast: { text: string; t: number } | null = null;
+  slowmo = 0; killWindow: number[] = []; touchMode = false;
+  dark: HTMLCanvasElement | null = null;
+
+  constructor(public level: number, public app: AppApi) {
+    this.def = LEVELS[level];
+    this.grid = new Grid(this.def.map);
+    this.bg = renderMap(this.grid, !!this.def.night, 1234 + level * 99);
+    this.gold = this.def.gold;
+    const gs = this.grid.goals;
+    this.camp.x = gs.reduce((s, g) => s + tileCx(g.x), 0) / gs.length;
+    this.camp.y = gs.reduce((s, g) => s + tileCy(g.y), 0) / gs.length;
+    const h = this.hero;
+    const sp = this.heroSpawnPoint(); h.x = h.rx = sp.x; h.y = h.ry = sp.y;
+    if (this.def.night) { this.dark = document.createElement('canvas'); this.dark.width = W; this.dark.height = ROWS * TILE; }
+  }
+
+  heroSpawnPoint(): Pt {
+    // stand guard on the vikings' route, a couple of tiles before the camp
+    const g = this.grid;
+    const land = g.spawns.find(s => !s.boat) ?? g.spawns[0];
+    let t: Pt | null = land.tiles[0]; let guard: Pt | null = null; let n = 0;
+    while (t && n++ < 300) {
+      const d = g.dist[t.y * COLS + t.x];
+      if (d <= 2.5 && g.kind(t.x, t.y) !== K.GOAL) { guard = t; break; }
+      t = g.step(t.x, t.y);
+    }
+    if (guard) return { x: tileCx(guard.x), y: tileCy(guard.y) + 6 };
+    let best: Pt = { x: this.camp.x, y: this.camp.y }, bd = Infinity;
+    for (let ty = 0; ty < ROWS; ty++) for (let tx = 0; tx < COLS; tx++) {
+      if (!g.walk(tx, ty) || g.kind(tx, ty) === K.GOAL) continue;
+      const d = Math.hypot(tileCx(tx) - this.camp.x, tileCy(ty) - this.camp.y);
+      if (d < bd) { bd = d; best = { x: tileCx(tx), y: tileCy(ty) + 6 }; }
+    }
+    return best;
+  }
+
+  // ================================================================ helpers
+  tileOf(x: number, y: number): Pt { return { x: Math.floor(x / TILE), y: Math.floor((y - MAP_Y) / TILE) }; }
+  levelStat(t: Tower) { return TOWERS[t.kind].levels[t.lvl]; }
+  nearFire(x: number, y: number) { return this.grid.fires.some(f => Math.hypot(tileCx(f.x) - x, tileCy(f.y) - y) < 120); }
+  rangeOf(kind: TowerKind, lvl: number, x: number, y: number) {
+    const r = TOWERS[kind].levels[lvl].range * TILE;
+    return this.def.night && !this.nearFire(x, y) ? r * 0.75 : r;
+  }
+  waveHp() { return this.def.hpMult * (1 + 0.085 * Math.max(0, this.wave)); }
+  addText(x: number, y: number, text: string, color = '#fff6e0', size = 14) { this.texts.push({ x, y, text, color, life: 1, size }); }
+  bubble(text: string, follow: { x: number; y: number } | null, x: number, y: number, oy: number, goblin = false, life = 1.8) {
+    if (this.bubbles.length >= 4) this.bubbles.shift();
+    this.bubbles.push({ text, follow, x, y, oy, life, goblin });
+  }
+  bark(e: Enemy, list: string[], chance = 1, force = false) {
+    if (!force && (this.barkCd > 0 || Math.random() > chance)) return;
+    this.barkCd = 2.2;
+    this.bubble(pick(list), e, e.x, e.y, e.kind === 'jarl' ? -64 : -40);
+    sfx.vikingShout();
+  }
+  burst(x: number, y: number, n: number, colors: string[], spd = 60, grav = 120, size = 3, life = 0.6) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, s = spd * (0.3 + Math.random());
+      this.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - spd * 0.4, life: life * (0.6 + Math.random() * 0.6), max: life, color: pick(colors), size, grav });
+    }
+  }
+
+  // ================================================================ waves
+  canGong() { return !this.over && this.wave < this.def.waves.length - 1 && this.queue.length === 0; }
+  startWave() {
+    if (!this.canGong()) return;
+    if (this.countdown !== null && this.countdown > 1) {
+      const bonus = Math.ceil(this.countdown);
+      this.gold += bonus; this.addText(W - 90, BAR_Y - 16, `+${bonus} early bonus!`, C.gold, 16);
+    }
+    this.wave++; this.waveTime = 0; this.countdown = null;
+    for (const g of this.def.waves[this.wave]) {
+      for (let i = 0; i < g.n; i++) {
+        let s = g.s;
+        if (s < 0) { const land = this.grid.spawns.map((sp, j) => sp.boat ? -1 : j).filter(j => j >= 0); s = land[this.spawnRot++ % land.length]; }
+        this.queue.push({ t: g.at + i * g.gap, e: g.e, s });
+      }
+    }
+    this.banner = { text: `WAVE ${this.wave + 1}`, sub: this.wave === this.def.waves.length - 1 ? 'Final wave!' : this.waveHint(), t: 2.2 };
+    sfx.gong();
+  }
+  waveHint() {
+    const kinds = new Set(this.def.waves[this.wave].map(g => g.e));
+    if (kinds.has('jarl')) return 'The Jarl is coming!';
+    if (kinds.has('mead')) return 'Mead Haulers heal their friends!';
+    if (kinds.has('berserker')) return 'Berserkers get faster when hurt!';
+    if (kinds.has('shield')) return 'Shields! Rocks & firepots ignore armor.';
+    if (kinds.has('scout')) return 'Sprinters incoming!';
+    return 'Here they come...';
+  }
+
+  spawnEnemy(kind: EnemyKind, s: number, at?: Pt) {
+    const def = ENEMIES[kind];
+    const grp = this.grid.spawns[s];
+    const tile = grp.tiles[(Math.random() * grp.tiles.length) | 0];
+    let x = tileCx(tile.x) + grp.dx * TILE * 0.9, y = tileCy(tile.y) + grp.dy * TILE * 0.9 + 6;
+    if (at) { x = at.x; y = at.y; }
+    let frames: Sprite[];
+    switch (kind) {
+      case 'raider': frames = pick(ART.raider); break;
+      case 'scout': frames = ART.scout; break;
+      case 'shield': frames = pick(ART.shield); break;
+      case 'berserker': frames = pick(ART.berserker); break;
+      case 'mead': frames = ART.mead; break;
+      default: frames = ART.jarlWalk;
+    }
+    const hp = Math.round(def.hp * this.waveHp());
+    const e: Enemy = {
+      kind, def, frames, x, y, hp, maxHp: hp, armor: def.armor, dir: 1, walkT: Math.random() * 4, flash: 0, stun: 0, slowF: 1, slowBark: false,
+      engaged: false, atkT: def.atkRate, swing: 0, lx: (Math.random() - 0.5) * 9, ly: (Math.random() - 0.5) * 7,
+      kb: 0, kbx: 0, kby: 0, prog: 999, dead: false, carried: kind === 'jarl', angry: false, entry: tile, hop: at ? 0.45 : 0,
+      horned: kind === 'raider' || kind === 'shield' || kind === 'mead', moving: true,
+    };
+    this.enemies.push(e);
+    if (kind === 'jarl') { this.bubble('WHERE ARE MY SHINIES?!', e, x, y, -64, false, 2.5); sfx.jarlRoar(); this.shake = 6; }
+    else this.bark(e, BARKS.spawn, 0.25);
+  }
+
+  updateQueue(dt: number) {
+    this.waveTime += dt;
+    for (let i = this.queue.length - 1; i >= 0; i--) {
+      const q = this.queue[i];
+      if (q.t > this.waveTime) continue;
+      const grp = this.grid.spawns[q.s];
+      if (grp.boat) {
+        let b = this.boats.find(b => b.s === q.s && b.state !== 'out');
+        if (!b) {
+          const cx = grp.tiles.reduce((s, t) => s + tileCx(t.x), 0) / grp.tiles.length;
+          const ty = MAP_Y + (grp.tiles[0].y + 1) * TILE + 22;
+          b = { s: q.s, x: cx, y: H + 30, ty, state: 'in', idle: 0 }; this.boats.push(b);
+          this.bubble('LONGBOAT!', null, cx, ty - 30, 0, true, 1.6); sfx.goblinHey();
+          continue;
+        }
+        if (b.state !== 'wait') continue;
+        b.idle = 0;
+        this.spawnEnemy(q.e, q.s, { x: b.x + (Math.random() - 0.5) * 40, y: b.y - 10 });
+      } else this.spawnEnemy(q.e, q.s);
+      this.queue.splice(i, 1);
+    }
+    if (this.wave >= 0 && this.queue.length === 0 && this.countdown === null && this.wave < this.def.waves.length - 1) this.countdown = 25;
+    if (this.countdown !== null) { this.countdown -= dt; if (this.countdown <= 0) { this.countdown = 0; this.startWave(); } }
+    for (const b of this.boats) {
+      if (b.state === 'in') { b.y -= 110 * dt; if (b.y <= b.ty) { b.y = b.ty; b.state = 'wait'; sfx.thunk(); this.burst(b.x, b.y, 12, ['#cfe8f5', '#8fc0dc'], 60, 100, 3); } }
+      else if (b.state === 'wait') { b.idle += dt; if (b.idle > 3 && !this.queue.some(q => q.s === b.s && q.t < this.waveTime + 3)) b.state = 'out'; }
+      else b.y += 90 * dt;
+    }
+    this.boats = this.boats.filter(b => b.y < H + 60);
+  }
+
+  // ================================================================ building
+  checkBuild(tx: number, ty: number, kind: TowerKind): { ok: boolean; why: string } {
+    const g = this.grid;
+    if (!g.inb(tx, ty)) return { ok: false, why: '' };
+    if (!g.buildable(tx, ty)) return { ok: false, why: g.occ[ty * COLS + tx] ? 'Something is already there' : "Can't build there" };
+    const cost = TOWERS[kind].levels[0].cost;
+    const rx = tx * TILE, ry = MAP_Y + ty * TILE;
+    for (const e of this.enemies) if (e.x > rx - 6 && e.x < rx + TILE + 6 && e.y > ry - 4 && e.y < ry + TILE + 8) return { ok: false, why: 'A viking is in the way' };
+    const h = this.hero;
+    if (h.alive && h.x > rx - 4 && h.x < rx + TILE + 4 && h.y > ry && h.y < ry + TILE + 8) return { ok: false, why: 'The Chief is standing there' };
+    const d = g.flow(ty * COLS + tx);
+    if (!g.spawnsOk(d)) return { ok: false, why: 'That would block the path!' };
+    for (const e of this.enemies) {
+      const t = this.tileOf(e.x, e.y);
+      if (g.inb(t.x, t.y) && g.baseWalk(t.x, t.y) && !isFinite(d[t.y * COLS + t.x])) return { ok: false, why: 'That would trap a viking!' };
+    }
+    if (this.gold < cost) return { ok: false, why: 'Not enough gold' };
+    return { ok: true, why: '' };
+  }
+  place(tx: number, ty: number, kind: TowerKind) {
+    const c = this.checkBuild(tx, ty, kind);
+    if (!c.ok) { if (c.why) { this.flashToast(c.why); sfx.error(); } return false; }
+    const cost = TOWERS[kind].levels[0].cost;
+    this.gold -= cost;
+    const t: Tower = { kind, lvl: 0, tx, ty, x: tileCx(tx), y: MAP_Y + ty * TILE + TILE - 3, cd: 0.3, spent: cost, anim: 0, face: 1, built: 0.25 };
+    this.towers.push(t);
+    this.grid.occ[ty * COLS + tx] = 1;
+    this.grid.dist = this.grid.flow();
+    this.burst(t.x, t.y - 4, 10, ['#a08060', '#c0a080', '#806040'], 50, 80, 3, 0.5);
+    sfx.build();
+    if (kind !== 'wall') { if (Math.random() < 0.5) { sfx.chuckle(); this.bubble(pick(BARKS.goblin), null, t.x, t.y - 40, 0, true, 1.2); } else sfx.goblinYip(); }
+    return true;
+  }
+  upgrade(t: Tower) {
+    const lv = TOWERS[t.kind].levels;
+    if (t.lvl >= lv.length - 1) return;
+    const cost = lv[t.lvl + 1].cost;
+    if (this.gold < cost) { this.flashToast('Not enough gold'); sfx.error(); return; }
+    this.gold -= cost; t.spent += cost; t.lvl++; t.built = 0.25;
+    sfx.upgrade(); sfx.chuckle(1.1);
+    this.burst(t.x, t.y - 20, 16, [C.gold, C.goldL, '#ffffff'], 70, 60, 3, 0.7);
+    this.bubble(pick(['hehehe!', 'Ooh, fancy!', 'Pointy!', 'More bonk!']), null, t.x, t.y - 48, 0, true, 1.2);
+  }
+  sell(t: Tower) {
+    const refund = Math.floor(t.spent * 0.7);
+    this.gold += refund; this.addText(t.x, t.y - 20, `+${refund}`, C.gold);
+    this.towers = this.towers.filter(o => o !== t);
+    this.grid.occ[t.ty * COLS + t.tx] = 0;
+    this.grid.dist = this.grid.flow();
+    this.burst(t.x, t.y - 6, 10, ['#a08060', '#c0a080'], 50, 80, 3, 0.5);
+    sfx.sell();
+    if (this.sel === t) this.sel = null;
+  }
+  flashToast(s: string) { this.toast = { text: s, t: 1.6 }; }
+
+  // ================================================================ hero
+  heroDamage(n: number) {
+    const h = this.hero; if (!h.alive) return;
+    h.hp -= n; h.flash = 0.12; h.lastHurt = 0;
+    if (h.hp <= 0) {
+      h.alive = false; h.respawn = HERO.respawn; h.path = [];
+      this.corpses.push({ spr: ART.chief[0], x: h.x, y: h.y, vx: (Math.random() - 0.5) * 120, vy: -260, rot: 0, vr: 9, ground: h.y + 4, life: 2.2, flip: h.dir < 0, bounced: false });
+      sfx.goblinOw(); this.bubble('Ooowww!', null, h.x, h.y - 50, 0, true, 1.4);
+      for (const e of this.enemies) e.engaged = false;
+    }
+  }
+  heroMove(x: number, y: number) {
+    const h = this.hero; if (!h.alive) return;
+    const s = this.tileOf(h.x, h.y), t = this.tileOf(x, y);
+    const start = this.grid.walk(s.x, s.y) ? s : t;
+    const p = this.grid.path(start.x, start.y, t.x, t.y);
+    if (!p) return;
+    h.path = p.map(q => ({ x: tileCx(q.x), y: tileCy(q.y) + 6 }));
+    if (h.path.length) { h.path[h.path.length - 1] = { x, y: Math.max(MAP_Y + 10, y) }; }
+    h.rx = x; h.ry = y; h.target = null;
+    sfx.chiefGrunt();
+    this.rings.push({ x, y, r: 2, max: 14, life: 0.4, color: '#ffe066' });
+    if (Math.random() < 0.3) this.bubble(pick(BARKS.chief), h, h.x, h.y, -52, true, 1.2);
+  }
+  stomp() {
+    const h = this.hero;
+    if (!h.alive || h.stompCd > 0 || this.over) { if (h.alive && h.stompCd > 0) sfx.error(); return; }
+    h.stompCd = HERO.stompCd;
+    const dmg = HERO.stompDmg + (h.lvl - 1) * 12;
+    this.rings.push({ x: h.x, y: h.y, r: 6, max: HERO.stompR, life: 0.45, color: '#f4e6a0' });
+    this.burst(h.x, h.y, 26, ['#a08060', '#c0a080', '#d8c8a8'], 120, 160, 4, 0.7);
+    this.shake = 8; sfx.stomp(); sfx.chiefGrunt();
+    this.bubble('STOMP!', h, h.x, h.y, -52, true, 1);
+    let hit = 0;
+    for (const e of this.enemies) {
+      const d = dist(e, h);
+      if (d > HERO.stompR) continue;
+      hit++;
+      e.stun = Math.max(e.stun, e.kind === 'jarl' ? 0.6 : 1.7);
+      const a = Math.atan2(e.y - h.y, e.x - h.x);
+      this.knock(e, Math.cos(a), Math.sin(a), 14);
+      this.damage(e, dmg, true, 'hero');
+    }
+    if (hit >= 3) setTimeout(() => sfx.chiefLaugh(), 350);
+  }
+  updateHero(dt: number) {
+    const h = this.hero;
+    h.flash -= dt; h.swing -= dt; h.stompCd = Math.max(0, h.stompCd - dt); h.lastHurt += dt;
+    if (!h.alive) {
+      h.respawn -= dt;
+      if (h.respawn <= 0) {
+        const sp = this.heroSpawnPoint();
+        Object.assign(h, { alive: true, hp: h.maxHp, x: sp.x, y: sp.y, rx: sp.x, ry: sp.y, path: [] });
+        this.bubble("I'm back!", h, h.x, h.y, -52, true, 1.4); sfx.chiefLaugh();
+        this.burst(h.x, h.y - 10, 14, [C.g1, C.g3, '#ffffff'], 60, 40, 3, 0.6);
+      }
+      return;
+    }
+    const engagedEnemies = this.enemies.filter(e => e.engaged);
+    if (!engagedEnemies.length && h.lastHurt > 3) h.hp = Math.min(h.maxHp, h.hp + 12 * dt);
+    h.moving = false;
+    const moveTo = (tx: number, ty: number, stop = 1) => {
+      const dx = tx - h.x, dy = ty - h.y, d = Math.hypot(dx, dy);
+      if (d <= stop) return true;
+      const s = Math.min(d - stop, HERO.speed * dt);
+      h.x += dx / d * s; h.y += dy / d * s; if (Math.abs(dx) > 0.5) h.dir = dx > 0 ? 1 : -1;
+      h.walkT += dt * 8; h.moving = true; return false;
+    };
+    if (h.path.length) {
+      if (moveTo(h.path[0].x, h.path[0].y, 1)) h.path.shift();
+      return;
+    }
+    // choose a target
+    let tgt = h.target && !h.target.dead && dist(h.target, h) < 60 ? h.target : null;
+    if (!tgt && engagedEnemies.length) tgt = engagedEnemies.reduce((a, b) => dist(a, h) < dist(b, h) ? a : b);
+    if (!tgt) {
+      let bd = Infinity;
+      for (const e of this.enemies) {
+        if (e.hop > 0) continue;
+        const dr = Math.hypot(e.x - h.rx, e.y - h.ry);
+        const dh = dist(e, h);
+        if (dr < HERO.leash && dh < bd) { bd = dh; tgt = e; }
+      }
+    }
+    h.target = tgt;
+    if (tgt) {
+      if (Math.hypot(tgt.x - h.rx, tgt.y - h.ry) > HERO.leash + 30 && !tgt.engaged) { h.target = null; return; }
+      if (Math.abs(tgt.x - h.x) > 0.5) h.dir = tgt.x > h.x ? 1 : -1;
+      if (dist(tgt, h) > HERO.reach) { moveTo(tgt.x - h.dir * 14, tgt.y, 2); return; }
+      h.atkT -= dt;
+      if (h.atkT <= 0) {
+        h.atkT = HERO.rate; h.swing = 0.25;
+        this.damage(tgt, HERO.dmg + (h.lvl - 1) * HERO.dmgLvl, false, 'hero');
+        sfx.bonk(); this.burst(tgt.x, tgt.y - 12, 4, ['#ffffff', C.fireY], 50, 60, 2, 0.3);
+      }
+    } else moveTo(h.rx, h.ry, 1);
+  }
+  heroXp(n: number) {
+    const h = this.hero;
+    if (h.lvl > HERO.xp.length) return;
+    h.xp += n;
+    while (h.lvl <= HERO.xp.length && h.xp >= HERO.xp[h.lvl - 1]) {
+      h.lvl++; h.maxHp = HERO.hp + (h.lvl - 1) * HERO.hpLvl; h.hp = h.maxHp;
+      this.addText(h.x, h.y - 50, `CHIEF LEVEL ${h.lvl}!`, C.gold, 18);
+      sfx.levelUp(); sfx.chiefLaugh();
+      this.burst(h.x, h.y - 20, 24, [C.gold, C.goldL, C.g3], 90, 40, 3, 0.9);
+    }
+  }
+
+  // ================================================================ combat
+  knock(e: Enemy, nx: number, ny: number, px: number) {
+    if (e.kind === 'jarl') px *= 0.3;
+    e.kb = 0.15; e.kbx = nx * px / 0.15; e.kby = ny * px / 0.15;
+  }
+  damage(e: Enemy, amt: number, pierce: boolean, src: 'tower' | 'hero' | 'fire' = 'tower') {
+    if (e.dead) return;
+    const d = pierce ? amt : Math.max(1, amt - e.armor);
+    e.hp -= d; e.flash = 0.1;
+    if (d >= 25) this.addText(e.x, e.y - 30, String(Math.round(d)), '#ffffff', 12);
+    if (e.kind === 'jarl' && e.carried && e.hp <= e.maxHp * 0.5) this.dropJarl(e);
+    if (e.hp <= 0) this.kill(e, src);
+  }
+  dropJarl(e: Enemy) {
+    e.carried = false; e.angry = true; e.stun = 1.3; e.armor = 1;
+    this.shake = 10; sfx.boom(); sfx.jarlRoar();
+    this.bubble('WHO DROPPED ME?!', e, e.x, e.y, -64, false, 2.4);
+    this.burst(e.x, e.y, 30, ['#a08060', '#c0a080', '#d8c8a8'], 120, 140, 4, 0.8);
+    // carriers run away
+    for (let i = 0; i < 4; i++) {
+      const fr = pick(ART.raider)[0];
+      this.corpses.push({ spr: fr, x: e.x + (i - 1.5) * 14, y: e.y, vx: -80 - Math.random() * 60, vy: -120 - Math.random() * 60, rot: 0, vr: (Math.random() - 0.5) * 8, ground: e.y + 4, life: 2, flip: true, bounced: false });
+    }
+    this.bubble('NOPE!', null, e.x - 30, e.y - 30, 0, false, 1.4);
+  }
+  kill(e: Enemy, src: string) {
+    e.dead = true;
+    this.gold += e.def.bounty;
+    this.addText(e.x, e.y - 24, `+${e.def.bounty}`, C.gold, 13);
+    for (let i = 0; i < Math.min(4, 1 + (e.def.bounty >> 2)); i++)
+      this.parts.push({ x: e.x, y: e.y - 10, vx: (Math.random() - 0.5) * 80, vy: -90 - Math.random() * 60, life: 1.4, max: 1.4, color: C.gold, size: 4, grav: 260, kind: 'coin' });
+    sfx.coin(); sfx.vikingOof();
+    const spr = e.kind === 'jarl' ? ART.jarlWalk[0] : e.frames[0];
+    this.corpses.push({ spr, x: e.x, y: e.y, vx: (Math.random() - 0.5) * 100 - e.dir * 30, vy: -180 - Math.random() * 120, rot: 0, vr: (Math.random() < 0.5 ? -1 : 1) * (6 + Math.random() * 6), ground: e.y + 2, life: 1.6, flip: e.dir < 0, bounced: false });
+    if (e.horned && Math.random() < 0.6) this.corpses.push({ spr: ART.helmet, x: e.x, y: e.y - 26, vx: (Math.random() - 0.5) * 160, vy: -300, rot: 0, vr: 14, ground: e.y + 6, life: 1.6, flip: false, bounced: false, sound: true });
+    if (Math.random() < 0.15) this.bubble(pick(BARKS.die), null, e.x, e.y - 36, 0, false, 1.1);
+    if (src === 'hero' || dist(e, this.hero) < 90) this.heroXp(e.def.bounty * (src === 'hero' ? 2 : 1));
+    this.killWindow.push(this.time);
+    if (e.kind === 'jarl') {
+      this.slowmo = 1.2; this.shake = 14; sfx.boom(); sfx.chiefLaugh();
+      this.burst(e.x, e.y - 20, 50, [C.gold, C.goldL, '#ffffff', C.fireY], 160, 140, 4, 1.2);
+      this.bubble('Tell my mum... I was... majestic...', null, e.x, e.y - 60, 0, false, 2.4);
+    }
+  }
+  reachGoal(e: Enemy) {
+    e.dead = true;
+    const lost = Math.min(this.shinies, e.def.steal);
+    this.shinies -= lost;
+    this.camp.shake = 0.4; this.shake = 4;
+    this.burst(this.camp.x - 6, this.camp.y + 6, 8 + lost * 2, [C.gold, C.goldL], 90, 200, 3, 0.8);
+    this.bubble(pick(BARKS.steal), null, e.x - 10, e.y - 36, 0, false, 1.3);
+    this.bubble(pick(BARKS.hey), null, this.camp.x - 30, this.camp.y - 50, 0, true, 1.3);
+    sfx.vikingLaugh(); sfx.goblinHey();
+    this.addText(this.camp.x - 20, this.camp.y - 20, `-${lost} shinies`, '#ff7060', 15);
+    if (this.shinies <= 0 && !this.over) this.finish('lose');
+  }
+  finish(r: 'win' | 'lose') {
+    this.over = r; this.overT = 0; this.build = null; this.sel = null;
+    if (r === 'win') {
+      this.stars = this.shinies >= 18 ? 3 : this.shinies >= 10 ? 2 : 1;
+      this.app.complete(this.level, this.stars);
+      sfx.win(); setTimeout(() => sfx.chuckle(), 700); setTimeout(() => sfx.chuckle(1.2), 1100); setTimeout(() => sfx.chiefLaugh(), 1500);
+    } else { sfx.lose(); setTimeout(() => sfx.vikingLaugh(), 900); }
+  }
+
+  updateEnemy(e: Enemy, dt: number) {
+    e.flash -= dt; e.swing -= dt;
+    if (e.hop > 0) { // jumping off a longboat toward land
+      e.hop -= dt;
+      const tx = tileCx(e.entry.x), ty = tileCy(e.entry.y) + 4;
+      e.x += (tx - e.x) * Math.min(1, dt * 4); e.y += (ty - e.y) * Math.min(1, dt * 4);
+      return;
+    }
+    if (e.kb > 0) {
+      e.kb -= dt;
+      const nx = e.x + e.kbx * dt, ny = e.y + e.kby * dt; const t = this.tileOf(nx, ny - 4);
+      if (this.grid.walk(t.x, t.y)) { e.x = nx; e.y = ny; }
+    }
+    if (e.stun > 0) { e.stun -= dt; e.moving = false; return; }
+    const h = this.hero;
+    // fighting the chief
+    if (e.engaged) {
+      if (!h.alive || dist(e, h) > 40) e.engaged = false;
+      else {
+        e.moving = false;
+        if (Math.abs(h.x - e.x) > 1) e.dir = h.x > e.x ? 1 : -1;
+        e.atkT -= dt;
+        if (e.atkT <= 0) { e.atkT = e.def.atkRate; e.swing = 0.25; this.heroDamage(e.def.dmg); sfx.thunk(); }
+        return;
+      }
+    } else if (h.alive && dist(e, h) < 20 + e.def.radius) {
+      const cnt = this.enemies.filter(o => o.engaged).length;
+      if (cnt < 3 || e.kind === 'jarl') {
+        e.engaged = true; e.atkT = 0.3;
+        if (Math.random() < 0.35) this.bark(e, BARKS.hero, 1);
+        return;
+      }
+    }
+    // walk
+    let sp = e.def.speed * e.slowF;
+    if (e.kind === 'berserker') sp *= 1 + (1 - e.hp / e.maxHp) * 1.3;
+    if (e.kind === 'jarl' && !e.carried) sp *= 2.2;
+    const t = this.tileOf(e.x, e.y - 6);
+    let gx: number, gy: number;
+    const onGrid = this.grid.inb(t.x, t.y) && this.grid.baseWalk(t.x, t.y);
+    if (!onGrid) { gx = tileCx(e.entry.x); gy = tileCy(e.entry.y) + 6; e.prog = 999; }
+    else {
+      const di = this.grid.dist[t.y * COLS + t.x];
+      e.prog = di;
+      if (di === 0) { this.reachGoal(e); return; }
+      const n = this.grid.step(t.x, t.y);
+      if (!n) { gx = tileCx(t.x); gy = tileCy(t.y) + 6; }
+      else { gx = tileCx(n.x) + e.lx; gy = tileCy(n.y) + 6 + e.ly; }
+    }
+    const dx = gx - e.x, dy = gy - e.y, d = Math.hypot(dx, dy);
+    if (d > 0.5) {
+      const s = Math.min(d, sp * dt);
+      e.x += dx / d * s; e.y += dy / d * s;
+      if (Math.abs(dx) > 0.3) e.dir = dx > 0 ? 1 : -1;
+      e.walkT += dt * sp / 14; e.moving = true;
+    }
+    if (e.kind === 'mead') {
+      for (const o of this.enemies) if (o !== e && !o.dead && o.hp < o.maxHp && dist(o, e) < 56) {
+        o.hp = Math.min(o.maxHp, o.hp + 7 * dt);
+        if (Math.random() < dt * 3) this.parts.push({ x: o.x + (Math.random() - 0.5) * 10, y: o.y - 20, vx: 0, vy: -25, life: 0.7, max: 0.7, color: '#7cff7c', size: 3, grav: 0 });
+      }
+      if (Math.random() < dt * 0.15) this.bark(e, ['Mead for everyone!', 'Drink up, lads!', 'Hic!'], 1);
+    }
+  }
+
+  updateTowers(dt: number) {
+    for (const t of this.towers) {
+      t.anim -= dt; t.built = Math.max(0, t.built - dt);
+      if (t.kind === 'wall') continue;
+      const L = this.levelStat(t);
+      const cx = t.x, cy = t.y - 13;
+      const range = this.rangeOf(t.kind, t.lvl, cx, cy);
+      if (t.kind === 'shaman') {
+        for (const e of this.enemies) {
+          if (e.hop > 0 || Math.hypot(e.x - cx, e.y - 6 - cy) > range) continue;
+          e.slowF = Math.min(e.slowF, 1 - (L.slow ?? 0));
+          if (!e.slowBark && Math.random() < 0.15) { e.slowBark = true; this.bark(e, BARKS.slow, 1); sfx.splat(); }
+          e.slowBark = true;
+          if (Math.random() < dt * 4) this.parts.push({ x: e.x + (Math.random() - 0.5) * 12, y: e.y - 2, vx: 0, vy: -8, life: 0.5, max: 0.5, color: '#6a8a3a', size: 3, grav: 0 });
+        }
+      }
+      t.cd -= dt;
+      if (t.cd > 0) continue;
+      // targets in range, most advanced first
+      const inR = this.enemies.filter(e => !e.dead && e.hop <= 0 && Math.hypot(e.x - cx, e.y - 8 - cy) <= range);
+      if (!inR.length) continue;
+      inR.sort((a, b) => a.prog - b.prog);
+      const tgt = inR[0];
+      t.cd = L.rate; t.anim = 0.22; t.face = tgt.x >= t.x ? 1 : -1;
+      const crew = CREW[t.kind];
+      const ox = t.x + crew.x * (t.kind === 'fire' ? 1 : 1), oy = t.y + crew.y - 18;
+      if (t.kind === 'spear') {
+        this.projs.push({ kind: 'spear', x: ox, y: oy, sx: ox, sy: oy, ex: tgt.x, ey: tgt.y - 12, t: 0, dur: 0, target: tgt, dmg: L.dmg, splash: 0, knock: 0, arc: 0, pierce: false, ang: 0 });
+        sfx.whoosh();
+      } else if (t.kind === 'fire') {
+        const px = t.x + 1, py = t.y - 32;
+        const ex = tgt.x + (tgt.moving ? tgt.dir * 10 : 0), ey = tgt.y - 4;
+        const dur = 0.55 + Math.hypot(ex - px, ey - py) / 600;
+        this.projs.push({ kind: 'pot', x: px, y: py, sx: px, sy: py, ex, ey, t: 0, dur, target: null, dmg: L.dmg, splash: L.splash ?? 40, knock: 0, arc: 46, pierce: true, ang: 0 });
+        sfx.whoosh();
+      } else if (t.kind === 'rock') {
+        const dur = 0.3 + Math.hypot(tgt.x - ox, tgt.y - oy) / 700;
+        this.projs.push({ kind: 'rock', x: ox, y: oy, sx: ox, sy: oy, ex: tgt.x, ey: tgt.y - 8, t: 0, dur, target: tgt, dmg: L.dmg, splash: 0, knock: L.knock ?? 10, arc: 22, pierce: true, ang: 0 });
+      } else if (t.kind === 'shaman') {
+        const targets = inR.slice(0, L.targets ?? 3);
+        const sx = t.x - 1, sy = t.y - 44;
+        for (const e of targets) {
+          const pts: Pt[] = [{ x: sx, y: sy }];
+          const ex = e.x, ey = e.y - 12;
+          for (let i = 1; i < 6; i++) pts.push({ x: sx + (ex - sx) * i / 6 + (Math.random() - 0.5) * 10, y: sy + (ey - sy) * i / 6 + (Math.random() - 0.5) * 10 });
+          pts.push({ x: ex, y: ey });
+          this.zaps.push({ pts, life: 0.16 });
+          this.damage(e, L.dmg, false);
+        }
+        sfx.zap();
+      }
+    }
+  }
+
+  updateProjs(dt: number) {
+    for (const p of this.projs) {
+      p.t += dt;
+      if (p.kind === 'spear') {
+        if (p.target && !p.target.dead) { p.ex = p.target.x; p.ey = p.target.y - 12; }
+        const dx = p.ex - p.x, dy = p.ey - p.y, d = Math.hypot(dx, dy);
+        p.ang = Math.atan2(dy, dx);
+        const s = 380 * dt;
+        if (d <= s + 2) {
+          p.dur = -1;
+          if (p.target && !p.target.dead) { this.damage(p.target, p.dmg, false); sfx.thunk(); this.burst(p.ex, p.ey, 3, ['#ffffff', '#d0c0a0'], 40, 60, 2, 0.25); }
+        } else { p.x += dx / d * s; p.y += dy / d * s; }
+      } else {
+        if (p.kind === 'rock' && p.target && !p.target.dead) { p.ex = p.target.x; p.ey = p.target.y - 8; }
+        const k = Math.min(1, p.t / p.dur);
+        p.x = p.sx + (p.ex - p.sx) * k;
+        p.y = p.sy + (p.ey - p.sy) * k - Math.sin(k * Math.PI) * p.arc;
+        p.ang += dt * 12;
+        if (k >= 1) {
+          p.dur = -1;
+          if (p.kind === 'pot') {
+            this.shake = Math.max(this.shake, 3); sfx.boom();
+            this.burst(p.ex, p.ey, 18, [C.fire, C.fireY, C.fireR, '#4a4a52'], 90, 120, 3, 0.6);
+            this.rings.push({ x: p.ex, y: p.ey, r: 4, max: p.splash, life: 0.3, color: C.fire });
+            this.lights.push({ x: p.ex, y: p.ey, r: 90, life: 0.4 });
+            let hits = 0;
+            for (const e of this.enemies) {
+              if (e.dead || e.hop > 0) continue;
+              const d = Math.hypot(e.x - p.ex, e.y - 6 - p.ey);
+              if (d <= p.splash) { this.damage(e, p.dmg * (d < p.splash * 0.4 ? 1 : 0.6), true, 'fire'); hits++; if (!e.dead && Math.random() < 0.2) this.bark(e, BARKS.fire, 1); }
+            }
+            if (hits >= 3 && Math.random() < 0.6) { sfx.chuckle(); }
+          } else {
+            if (p.target && !p.target.dead) {
+              const e = p.target;
+              const a = Math.atan2(e.y - p.sy, e.x - p.sx);
+              this.knock(e, Math.cos(a), Math.sin(a), p.knock);
+              this.damage(e, p.dmg, true);
+              sfx.bonk(); this.burst(p.ex, p.ey, 6, [C.rock, C.rockL], 60, 160, 3, 0.4);
+              if (Math.random() < 0.12) this.addText(p.ex, p.ey - 14, 'BONK!', '#fff3a8', 14);
+            }
+          }
+        }
+      }
+    }
+    this.projs = this.projs.filter(p => p.dur !== -1);
+  }
+
+  updateFx(dt: number) {
+    for (const p of this.parts) {
+      p.life -= dt;
+      if (p.kind === 'coin' && p.life < p.max - 0.45) {
+        // fly to gold counter
+        const tx = 478, ty = 14; const dx = tx - p.x, dy = ty - p.y; const d = Math.hypot(dx, dy);
+        const s = 700 * dt; if (d < s + 4) { p.life = 0; continue; }
+        p.x += dx / d * s; p.y += dy / d * s;
+      } else { p.vy += p.grav * dt; p.x += p.vx * dt; p.y += p.vy * dt; }
+    }
+    this.parts = this.parts.filter(p => p.life > 0);
+    for (const t of this.texts) { t.life -= dt * 0.9; t.y -= 22 * dt; }
+    this.texts = this.texts.filter(t => t.life > 0);
+    for (const b of this.bubbles) { b.life -= dt; if (b.follow) { b.x = b.follow.x; b.y = b.follow.y; } }
+    this.bubbles = this.bubbles.filter(b => b.life > 0 && !(b.follow && (b.follow as Enemy).dead));
+    for (const c of this.corpses) {
+      if (!c.bounced || c.vy !== 0) {
+        c.vy += 700 * dt; c.x += c.vx * dt; c.y += c.vy * dt; c.rot += c.vr * dt;
+        if (c.y >= c.ground && c.vy > 0) {
+          if (!c.bounced) {
+            c.bounced = true; c.vy = -c.vy * 0.3; c.vx *= 0.4; c.vr *= 0.3; c.y = c.ground;
+            this.burst(c.x, c.y, 4, ['#a08060', '#c0a080'], 40, 80, 2, 0.4);
+            if (c.sound) sfx.clank();
+          } else { c.vy = 0; c.vx = 0; c.vr = 0; c.y = c.ground; }
+        }
+      }
+      if (c.bounced && c.vy === 0) c.life -= dt;
+    }
+    this.corpses = this.corpses.filter(c => c.life > 0 && c.x > -60 && c.x < W + 60);
+    for (const z of this.zaps) z.life -= dt;
+    this.zaps = this.zaps.filter(z => z.life > 0);
+    for (const r of this.rings) { r.life -= dt; r.r += (r.max - r.r) * Math.min(1, dt * 14); }
+    this.rings = this.rings.filter(r => r.life > 0);
+    for (const l of this.lights) l.life -= dt;
+    this.lights = this.lights.filter(l => l.life > 0);
+  }
+
+  // ================================================================ main update
+  update(dtReal: number) {
+    if (this.paused || this.intro) { this.time += dtReal * 0.2; return; }
+    if (this.over) { this.overT += dtReal; this.updateFx(dtReal); return; }
+    const steps = this.speed;
+    for (let i = 0; i < steps; i++) {
+      let dt = dtReal;
+      if (this.slowmo > 0) { this.slowmo -= dt; dt *= 0.35; }
+      this.step(dt);
+      if (this.over) break;
+    }
+  }
+  step(dt: number) {
+    this.time += dt;
+    this.shake = Math.max(0, this.shake - dt * 30);
+    this.camp.shake = Math.max(0, this.camp.shake - dt);
+    this.barkCd -= dt;
+    if (this.banner) { this.banner.t -= dt; if (this.banner.t <= 0) this.banner = null; }
+    if (this.toast) { this.toast.t -= dt; if (this.toast.t <= 0) this.toast = null; }
+    this.updateQueue(dt);
+    for (const e of this.enemies) e.slowF = 1;
+    this.updateTowers(dt);
+    for (const e of this.enemies) if (!e.dead) this.updateEnemy(e, dt);
+    this.updateHero(dt);
+    this.updateProjs(dt);
+    this.enemies = this.enemies.filter(e => !e.dead);
+    this.updateFx(dt);
+    // goblin chuckles
+    this.killWindow = this.killWindow.filter(t => this.time - t < 1.2);
+    if (this.killWindow.length >= 4) { this.killWindow = []; this.chuckleNow(true); }
+    this.chuckleT -= dt;
+    if (this.chuckleT <= 0) { this.chuckleT = 9 + Math.random() * 12; if (this.towers.some(t => t.kind !== 'wall')) this.chuckleNow(false); }
+    // wave-clear bonus
+    if (this.wave >= 0 && this.cleared < this.wave && this.queue.length === 0 && this.enemies.length === 0) {
+      this.cleared = this.wave;
+      if (this.wave < this.def.waves.length - 1) {
+        const bonus = 15 + this.wave * 5;
+        this.gold += bonus; this.addText(W / 2, 260, `Wave cleared! +${bonus} gold`, C.gold, 20);
+        sfx.coin(); if (Math.random() < 0.6) this.chuckleNow(false);
+      }
+    }
+    // win
+    if (this.wave === this.def.waves.length - 1 && this.queue.length === 0 && this.enemies.length === 0 && !this.over) this.finish('win');
+  }
+  chuckleNow(big: boolean) {
+    const ts = this.towers.filter(t => t.kind !== 'wall');
+    if (!ts.length) return;
+    const t = pick(ts);
+    this.bubble(big ? pick(['HEHEHEHE!', 'kekekeke!', 'hehe, bonk!']) : pick(BARKS.goblin), null, t.x + CREW[t.kind].x, t.y + CREW[t.kind].y - 40, 0, true, 1.3);
+    t.anim = 0.3;
+    sfx.chuckle(0.95 + Math.random() * 0.2);
+  }
+
+  // ================================================================ input
+  hover(x: number, y: number) {
+    if (this.touchMode) return;
+    if (y < MAP_Y || y >= BAR_Y) { this.hoverTile = null; if (this.build) this.ghost = null; return; }
+    const t = this.tileOf(x, y);
+    this.hoverTile = t;
+    if (this.build && (!this.ghost || this.ghost.tx !== t.x || this.ghost.ty !== t.y)) {
+      const c = this.checkBuild(t.x, t.y, this.build);
+      this.ghost = { tx: t.x, ty: t.y, ok: c.ok, why: c.why };
+    }
+  }
+  tap(x: number, y: number, touch: boolean) {
+    this.touchMode = touch;
+    if (this.over || this.paused) return;
+    if (this.intro) { this.intro = false; return; }
+    if (y < MAP_Y || y >= BAR_Y) return;
+    const t = this.tileOf(x, y);
+    if (this.build) {
+      const kind = this.build;
+      const existing = this.towers.find(o => o.tx === t.x && o.ty === t.y);
+      if (existing) { this.build = null; this.ghost = null; this.sel = existing; sfx.click(); return; }
+      if (touch) {
+        if (this.ghost && this.ghost.tx === t.x && this.ghost.ty === t.y && this.ghost.ok) {
+          if (this.place(t.x, t.y, kind)) { this.ghost = null; if (this.gold < TOWERS[kind].levels[0].cost) this.build = null; }
+        } else {
+          const c = this.checkBuild(t.x, t.y, kind);
+          this.ghost = { tx: t.x, ty: t.y, ok: c.ok, why: c.why };
+          if (!c.ok && c.why) { this.flashToast(c.why); sfx.error(); }
+        }
+      } else {
+        if (this.place(t.x, t.y, kind)) {
+          this.ghost = null; this.hover(x, y);
+          if (this.gold < TOWERS[kind].levels[0].cost) { this.build = null; this.ghost = null; }
+        }
+      }
+      return;
+    }
+    const tw = this.towers.find(o => o.tx === t.x && o.ty === t.y);
+    if (tw) { this.sel = this.sel === tw ? null : tw; sfx.click(); return; }
+    if (this.sel) { this.sel = null; return; }
+    if (this.grid.walk(t.x, t.y)) this.heroMove(x, y);
+  }
+  selectBuild(k: TowerKind) {
+    if (this.over) return;
+    this.intro = false;
+    this.sel = null;
+    if (this.build === k) { this.build = null; this.ghost = null; return; }
+    if (this.gold < TOWERS[k].levels[0].cost) { this.flashToast('Not enough gold'); sfx.error(); return; }
+    this.build = k; this.ghost = null;
+    if (this.hoverTile && !this.touchMode) this.hover(this.hoverTile.x * TILE + 1, MAP_Y + this.hoverTile.y * TILE + 1);
+  }
+  cancel() {
+    if (this.build || this.sel) { this.build = null; this.sel = null; this.ghost = null; return true; }
+    return false;
+  }
+  key(k: string) {
+    if (this.over) return;
+    const i = '12345'.indexOf(k);
+    if (i >= 0) { this.selectBuild(TOWER_ORDER[i]); return; }
+    if (k === ' ') { this.intro = false; this.startWave(); }
+    else if (k === 'q' || k === 'e') this.stomp();
+    else if (k === 'f') this.speed = this.speed === 1 ? 2 : 1;
+    else if (k === 'u' && this.sel) this.upgrade(this.sel);
+    else if (k === 'Escape') { if (!this.cancel()) this.paused = !this.paused; }
+    else if (k === 'p') this.paused = !this.paused;
+  }
+
+  // ================================================================ rendering
+  render(ctx: CanvasRenderingContext2D) {
+    const ui = this.app.ui;
+    ctx.save();
+    if (this.shake > 0) ctx.translate(Math.round((Math.random() - 0.5) * this.shake), Math.round((Math.random() - 0.5) * this.shake));
+    ctx.drawImage(this.bg, 0, MAP_Y);
+    this.drawAnimatedTiles(ctx);
+    if (this.build) this.drawGrid(ctx);
+    // shaman bogs on ground
+    for (const t of this.towers) if (t.kind === 'shaman') {
+      const r = this.rangeOf('shaman', t.lvl, t.x, t.y - 13);
+      ctx.fillStyle = 'rgba(60,90,30,0.18)'; ctx.beginPath(); ctx.ellipse(t.x, t.y - 10, r, r * 0.9, 0, 0, Math.PI * 2); ctx.fill();
+      for (let i = 0; i < 6; i++) {
+        const a = this.time * 0.6 + i * 1.05, rr = r * (0.35 + 0.5 * ((i * 37) % 10) / 10);
+        ctx.fillStyle = 'rgba(110,150,50,0.35)'; ctx.fillRect(Math.round(t.x + Math.cos(a) * rr), Math.round(t.y - 10 + Math.sin(a) * rr * 0.9), 4, 2);
+      }
+    }
+    // range circles
+    if (this.sel && this.sel.kind !== 'wall') this.drawRange(ctx, this.sel.x, this.sel.y - 13, this.rangeOf(this.sel.kind, this.sel.lvl, this.sel.x, this.sel.y - 13), true);
+    if (this.build && this.ghost) {
+      const g = this.ghost; const gx = tileCx(g.tx), gy = MAP_Y + g.ty * TILE + TILE - 3;
+      if (this.build !== 'wall') this.drawRange(ctx, gx, gy - 13, this.rangeOf(this.build, 0, gx, gy - 13), g.ok);
+      ctx.fillStyle = g.ok ? 'rgba(120,255,120,0.25)' : 'rgba(255,80,60,0.3)';
+      ctx.fillRect(g.tx * TILE, MAP_Y + g.ty * TILE, TILE, TILE);
+      drawSpr(ctx, ART.towers[this.build][0], gx, gy, { alpha: 0.6 });
+      if (this.touchMode && g.ok) txt(ctx, 'Tap again to build', gx, MAP_Y + g.ty * TILE - 22, 12, '#ffffff', 'center');
+    }
+    // hero rally flag
+    const h = this.hero;
+    if (h.alive && (Math.abs(h.rx - h.x) > 4 || Math.abs(h.ry - h.y) > 4)) {
+      ctx.fillStyle = C.woodD; ctx.fillRect(Math.round(h.rx), Math.round(h.ry) - 16, 2, 16);
+      ctx.fillStyle = C.red; ctx.fillRect(Math.round(h.rx) + 2, Math.round(h.ry) - 16, 8, 6);
+    }
+    // y-sorted entities
+    type D = { y: number; f: () => void };
+    const list: D[] = [];
+    list.push({ y: this.camp.y + 10, f: () => this.drawCamp(ctx) });
+    for (const t of this.towers) list.push({ y: t.y, f: () => this.drawTower(ctx, t) });
+    for (const e of this.enemies) list.push({ y: e.y, f: () => this.drawEnemy(ctx, e) });
+    if (h.alive) list.push({ y: h.y, f: () => this.drawHero(ctx) });
+    for (const b of this.boats) list.push({ y: b.y - 40, f: () => drawSpr(ctx, ART.longboat, b.x, b.y + Math.sin(this.time * 3) * 1.5) });
+    list.sort((a, b) => a.y - b.y);
+    for (const d of list) d.f();
+    // projectiles
+    for (const p of this.projs) {
+      if (p.kind === 'spear') drawSpr(ctx, ART.spear, p.x, p.y, { rot: p.ang });
+      else {
+        const k = Math.min(1, p.t / p.dur);
+        ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.ellipse(p.sx + (p.ex - p.sx) * k, p.sy + (p.ey - p.sy) * k + 10, 5, 2, 0, 0, Math.PI * 2); ctx.fill();
+        drawSpr(ctx, p.kind === 'pot' ? ART.pot : ART.rock, p.x, p.y, { rot: p.ang });
+        if (p.kind === 'pot' && Math.random() < 0.5) this.parts.push({ x: p.x, y: p.y - 6, vx: 0, vy: -10, life: 0.3, max: 0.3, color: pick([C.fire, C.fireY]), size: 2, grav: 0 });
+      }
+    }
+    // corpses
+    for (const c of this.corpses) drawSpr(ctx, c.spr, c.x, c.y, { rot: c.rot, flip: c.flip, alpha: Math.min(1, c.life * 2) });
+    // zaps
+    for (const z of this.zaps) {
+      ctx.strokeStyle = z.life > 0.08 ? '#d8ffb0' : '#8ee05a'; ctx.lineWidth = 2;
+      ctx.beginPath(); z.pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.stroke();
+      ctx.strokeStyle = 'rgba(160,90,220,0.5)'; ctx.lineWidth = 5; ctx.stroke();
+    }
+    for (const r of this.rings) {
+      ctx.strokeStyle = r.color; ctx.globalAlpha = Math.min(1, r.life * 3); ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.ellipse(r.x, r.y, r.r, r.r * 0.7, 0, 0, Math.PI * 2); ctx.stroke(); ctx.globalAlpha = 1;
+    }
+    for (const p of this.parts) {
+      ctx.globalAlpha = Math.min(1, p.life / p.max * 2);
+      if (p.kind === 'coin') drawSpr(ctx, ART.coin, p.x, p.y);
+      else { ctx.fillStyle = p.color; ctx.fillRect(Math.round(p.x - p.size / 2), Math.round(p.y - p.size / 2), p.size, p.size); }
+    }
+    ctx.globalAlpha = 1;
+    if (this.def.night) this.drawNight(ctx);
+    for (const t of this.texts) { ctx.globalAlpha = Math.min(1, t.life * 2); txt(ctx, t.text, t.x, t.y, t.size, t.color, 'center'); }
+    ctx.globalAlpha = 1;
+    for (const b of this.bubbles) this.drawBubble(ctx, b);
+    ctx.restore();
+
+    this.drawTopBar(ctx);
+    this.drawBottomBar(ctx);
+    // boss bar
+    const jarl = this.enemies.find(e => e.kind === 'jarl');
+    if (jarl) {
+      const bw = 300, bx = W / 2 - bw / 2, by = MAP_Y + 8;
+      panel(ctx, bx - 6, by - 4, bw + 12, 26, '#3a2218');
+      ctx.fillStyle = '#1a0e0a'; ctx.fillRect(bx, by + 10, bw, 8);
+      ctx.fillStyle = jarl.angry ? '#ff4a2a' : '#d83a3a'; ctx.fillRect(bx, by + 10, bw * Math.max(0, jarl.hp / jarl.maxHp), 8);
+      ctx.fillStyle = '#ffffff55'; ctx.fillRect(bx + bw / 2, by + 9, 2, 10);
+      txt(ctx, jarl.angry ? 'JARL BJORNBELLY (very grumpy)' : 'JARL BJORNBELLY', W / 2, by + 3, 12, '#fff3a8', 'center');
+    }
+    if (this.banner) {
+      const a = Math.min(1, this.banner.t * 2, (2.2 - this.banner.t) * 4);
+      ctx.globalAlpha = a;
+      txt(ctx, this.banner.text, W / 2, 200, 48, '#fff3a8', 'center', C.out, 700);
+      txt(ctx, this.banner.sub, W / 2, 240, 18, '#ffffff', 'center');
+      ctx.globalAlpha = 1;
+    }
+    if (this.toast) {
+      ctx.globalAlpha = Math.min(1, this.toast.t * 3);
+      txt(ctx, this.toast.text, W / 2, BAR_Y - 20, 16, '#ffb0a0', 'center');
+      ctx.globalAlpha = 1;
+    }
+    if (this.wave < 0 && !this.intro && !this.build && !this.sel && this.towers.length === 0) {
+      const a = 0.6 + Math.sin(this.time * 20) * 0.4;
+      ctx.globalAlpha = a; txt(ctx, 'Pick a tower below and build some defenses!', W / 2, BAR_Y - 20, 16, '#fff3a8', 'center'); ctx.globalAlpha = 1;
+    } else if (this.wave < 0 && !this.intro && this.towers.length > 0 && !this.build && !this.sel) {
+      const a = 0.6 + Math.sin(this.time * 20) * 0.4;
+      ctx.globalAlpha = a; txt(ctx, 'Ready? Bang the gong to start the raid! →', W - 280, BAR_Y - 20, 16, '#fff3a8', 'center'); ctx.globalAlpha = 1;
+    }
+    if (this.intro) this.drawIntro(ctx, ui);
+    else if (this.paused) this.drawPause(ctx, ui);
+    else if (this.over && this.overT > 0.8) this.drawOver(ctx, ui);
+  }
+
+  drawRange(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, ok: boolean) {
+    ctx.fillStyle = ok ? 'rgba(255,255,220,0.10)' : 'rgba(255,80,60,0.10)';
+    ctx.strokeStyle = ok ? 'rgba(255,255,220,0.55)' : 'rgba(255,100,80,0.6)';
+    ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+  }
+  drawGrid(ctx: CanvasRenderingContext2D) {
+    ctx.fillStyle = 'rgba(255,255,255,0.07)';
+    for (let ty = 0; ty < ROWS; ty++) for (let tx = 0; tx < COLS; tx++) {
+      if (!this.grid.buildable(tx, ty)) continue;
+      const x = tx * TILE, y = MAP_Y + ty * TILE;
+      ctx.fillRect(x + 1, y + 1, TILE - 2, 1); ctx.fillRect(x + 1, y + 1, 1, TILE - 2);
+      ctx.fillRect(x + 1, y + TILE - 2, TILE - 2, 1); ctx.fillRect(x + TILE - 2, y + 1, 1, TILE - 2);
+    }
+  }
+  drawAnimatedTiles(ctx: CanvasRenderingContext2D) {
+    const g = this.grid;
+    for (let ty = 0; ty < ROWS; ty++) for (let tx = 0; tx < COLS; tx++) {
+      const k = g.kind(tx, ty);
+      const x = tx * TILE, y = MAP_Y + ty * TILE;
+      if (k === K.WATER) {
+        const h = (tx * 7 + ty * 13) % 10;
+        const o = Math.floor((this.time * 8 + h * 3) % 24);
+        ctx.fillStyle = this.def.night ? 'rgba(140,170,220,0.25)' : 'rgba(200,235,255,0.35)';
+        ctx.fillRect(x + o, y + 8 + (h % 3) * 6, 8, 2);
+        ctx.fillRect(x + ((o + 13) % 24), y + 20 + (h % 2) * 4, 6, 2);
+      } else if (k === K.FIRE) {
+        drawSpr(ctx, ART.campfire, x + 16, y + 26);
+        for (let i = 0; i < 5; i++) {
+          const fx = x + 10 + ((i * 5 + Math.floor(this.time * 20 + i * 3)) % 12);
+          const fh = 6 + ((Math.floor(this.time * 15) + i * 7) % 8);
+          ctx.fillStyle = i % 2 ? C.fire : C.fireY; ctx.fillRect(fx, y + 22 - fh, 3, fh);
+        }
+        if (Math.random() < 0.08) this.parts.push({ x: x + 16, y: y + 10, vx: (Math.random() - 0.5) * 10, vy: -30, life: 0.8, max: 0.8, color: C.fireY, size: 2, grav: 0 });
+      } else if (k === K.SPAWN) {
+        const sp = g.spawns.find(s => s.tiles.some(t => t.x === tx && t.y === ty));
+        if (sp) {
+          const gr = ctx.createLinearGradient(x + (sp.dx < 0 ? 0 : sp.dx > 0 ? TILE : 0), y + (sp.dy < 0 ? 0 : sp.dy > 0 ? TILE : 0), x + (sp.dx < 0 ? TILE : 0), y + (sp.dy < 0 ? TILE : 0));
+          gr.addColorStop(0, 'rgba(20,20,30,0.75)'); gr.addColorStop(1, 'rgba(20,20,30,0)');
+          ctx.fillStyle = gr; ctx.fillRect(x, y, TILE, TILE);
+        }
+      }
+    }
+  }
+  drawShadow(ctx: CanvasRenderingContext2D, x: number, y: number, rx: number) {
+    ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.beginPath(); ctx.ellipse(Math.round(x), Math.round(y), rx, rx * 0.4, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  drawCamp(ctx: CanvasRenderingContext2D) {
+    const cx = this.camp.x, cy = this.camp.y;
+    const sh = this.camp.shake > 0 ? (Math.random() - 0.5) * 4 : 0;
+    drawSpr(ctx, ART.hut, cx + 6, cy + 6);
+    const frac = this.shinies / START_SHINIES;
+    const size = this.shinies <= 0 ? 0 : Math.max(1, Math.ceil(frac * 4));
+    drawSpr(ctx, ART.piles[size], cx - 8 + sh, cy + 22);
+    if (Math.random() < 0.04 * size) this.parts.push({ x: cx - 8 + (Math.random() - 0.5) * size * 10, y: cy + 14 - Math.random() * size * 4, vx: 0, vy: 0, life: 0.3, max: 0.3, color: '#ffffff', size: 2, grav: 0 });
+    // two little villagers dancing by the pile
+    for (let i = 0; i < 2; i++) {
+      const bob = Math.abs(Math.sin(this.time * 6 + i * 1.7)) * 3;
+      const gx = cx - 34 + i * 50, gy = cy + 26;
+      this.drawShadow(ctx, gx, gy, 6);
+      drawSpr(ctx, ART.goblin, gx, gy - bob, { flip: i === 1, sx: 0.85, sy: 0.85 });
+    }
+  }
+  drawTower(ctx: CanvasRenderingContext2D, t: Tower) {
+    const pop = t.built > 0 ? 1 + t.built * 0.6 : 1;
+    this.drawShadow(ctx, t.x, t.y, 13);
+    drawSpr(ctx, ART.towers[t.kind][t.lvl], t.x, t.y, { sx: pop, sy: 2 - pop });
+    if (t.kind === 'wall') return;
+    const c = CREW[t.kind];
+    const throwing = t.anim > 0;
+    const bob = throwing ? -2 : Math.round(Math.sin(this.time * 3 + t.tx) * 0.8);
+    const spr = t.kind === 'shaman' ? (throwing ? ART.shamanCast : ART.shaman) : (throwing ? ART.goblinThrow : ART.goblin);
+    drawSpr(ctx, spr, t.x + c.x, t.y + c.y + bob, { flip: t.face < 0 });
+    if (t.kind === 'rock' && !throwing) drawSpr(ctx, ART.rock, t.x + c.x + t.face * 6, t.y + c.y - 18);
+    if (t.kind === 'spear' && !throwing) drawSpr(ctx, ART.spear, t.x + c.x + t.face * 6, t.y + c.y - 14, { rot: -Math.PI / 2.4 * t.face, flip: t.face < 0 });
+    // level pips
+    for (let i = 0; i <= t.lvl; i++) { ctx.fillStyle = C.out; ctx.fillRect(t.x - 9 + i * 7, t.y + 1, 6, 5); ctx.fillStyle = C.gold; ctx.fillRect(t.x - 8 + i * 7, t.y + 2, 4, 3); }
+    if (this.sel === t) { ctx.strokeStyle = '#fff3a8'; ctx.lineWidth = 2; ctx.strokeRect(t.tx * TILE + 1, MAP_Y + t.ty * TILE + 1, TILE - 2, TILE - 2); }
+  }
+  drawEnemy(ctx: CanvasRenderingContext2D, e: Enemy) {
+    const hopZ = e.hop > 0 ? Math.sin((0.45 - e.hop) / 0.45 * Math.PI) * 20 : 0;
+    this.drawShadow(ctx, e.x, e.y, e.kind === 'jarl' ? 22 : 9);
+    const flash = e.flash > 0;
+    if (e.kind === 'jarl' && e.carried) { this.drawCarriedJarl(ctx, e, flash); return; }
+    const frame = e.moving ? 1 + (Math.floor(e.walkT) % 2) : 0;
+    const bob = e.moving ? -Math.abs(Math.sin(e.walkT * Math.PI)) * 1.5 : 0;
+    const spr = e.frames[frame];
+    const red = (e.kind === 'berserker' && e.hp < e.maxHp * 0.5) || e.angry;
+    if (e.stun > 0) {
+      drawSpr(ctx, spr, e.x, e.y - 4, { rot: -e.dir * Math.PI / 2 * 0.85, flip: e.dir < 0, flash, red });
+      for (let i = 0; i < 3; i++) {
+        const a = this.time * 6 + i * 2.1;
+        ctx.fillStyle = C.fireY; ctx.fillRect(Math.round(e.x + Math.cos(a) * 9), Math.round(e.y - 22 + Math.sin(a) * 3), 3, 3);
+      }
+    } else {
+      const lean = e.swing > 0 ? e.dir * 0.2 : 0;
+      drawSpr(ctx, spr, e.x, e.y + bob - hopZ, { flip: e.dir < 0, flash, red, rot: lean });
+      if (e.kind === 'raider' || e.kind === 'berserker' || (e.kind === 'jarl')) {
+        const ax = e.x + e.dir * (e.kind === 'jarl' ? 20 : 10), ay = e.y + bob - hopZ - (e.kind === 'jarl' ? 22 : 10);
+        const rot = e.swing > 0 ? e.dir * (1.6 - e.swing * 6) : e.dir * 0.3;
+        drawSpr(ctx, ART.axe, ax, ay, { rot, flip: e.dir < 0, sx: e.kind === 'jarl' ? 1.6 : 1, sy: e.kind === 'jarl' ? 1.6 : 1 });
+      }
+    }
+    if (e.slowF < 1) { ctx.fillStyle = 'rgba(90,130,40,0.8)'; ctx.fillRect(Math.round(e.x - 7), Math.round(e.y - 1), 14, 2); }
+    if (e.hp < e.maxHp && e.kind !== 'jarl') {
+      const bw = 18, bx = Math.round(e.x - bw / 2), by = Math.round(e.y - 46 - hopZ);
+      ctx.fillStyle = C.out; ctx.fillRect(bx - 1, by - 1, bw + 2, 5);
+      ctx.fillStyle = '#4a1a1a'; ctx.fillRect(bx, by, bw, 3);
+      ctx.fillStyle = e.armor > 1 ? '#c8d0d8' : '#e04a3a'; ctx.fillRect(bx, by, Math.ceil(bw * Math.max(0, e.hp / e.maxHp)), 3);
+    }
+  }
+  drawCarriedJarl(ctx: CanvasRenderingContext2D, e: Enemy, flash: boolean) {
+    const fr = ART.raider[0];
+    const off = [[-16, -4], [16, -4], [-12, 3], [12, 3]];
+    const step = Math.floor(e.walkT) % 2;
+    const bobAll = e.moving ? Math.abs(Math.sin(e.walkT * Math.PI)) * 2 : 0;
+    for (let i = 0; i < 2; i++) drawSpr(ctx, fr[e.moving ? 1 + ((step + i) % 2) : 0], e.x + off[i][0], e.y + off[i][1], { flip: e.dir < 0, flash });
+    drawSpr(ctx, ART.jarlShield, e.x, e.y - 34 + bobAll, { flash });
+    drawSpr(ctx, ART.jarlSit, e.x, e.y - 30 + bobAll, { flip: e.dir < 0, flash });
+    for (let i = 2; i < 4; i++) drawSpr(ctx, fr[e.moving ? 1 + ((step + i) % 2) : 0], e.x + off[i][0], e.y + off[i][1], { flip: e.dir < 0, flash });
+  }
+  drawHero(ctx: CanvasRenderingContext2D) {
+    const h = this.hero;
+    this.drawShadow(ctx, h.x, h.y, 11);
+    const frame = h.moving ? 1 + (Math.floor(h.walkT) % 2) : 0;
+    const bob = h.moving ? -Math.abs(Math.sin(h.walkT * Math.PI)) * 2 : Math.sin(this.time * 2) * 0.5;
+    drawSpr(ctx, ART.chief[frame], h.x, h.y + bob, { flip: h.dir < 0, flash: h.flash > 0 });
+    const rot = h.swing > 0 ? h.dir * (1.8 - h.swing * 8) : h.dir * 0.4;
+    drawSpr(ctx, ART.club, h.x + h.dir * 12, h.y + bob - 10, { rot, flip: h.dir < 0 });
+    // hp bar
+    const bw = 24, bx = Math.round(h.x - bw / 2), by = Math.round(h.y - 54);
+    ctx.fillStyle = C.out; ctx.fillRect(bx - 1, by - 1, bw + 2, 5);
+    ctx.fillStyle = '#1a3a1a'; ctx.fillRect(bx, by, bw, 3);
+    ctx.fillStyle = '#7cff5a'; ctx.fillRect(bx, by, Math.ceil(bw * h.hp / h.maxHp), 3);
+    txt(ctx, String(h.lvl), bx - 6, by + 1, 10, C.gold, 'center');
+  }
+  drawNight(ctx: CanvasRenderingContext2D) {
+    const d = this.dark!; const x = d.getContext('2d')!;
+    x.globalCompositeOperation = 'source-over';
+    x.clearRect(0, 0, d.width, d.height);
+    x.fillStyle = 'rgba(8,12,34,0.62)'; x.fillRect(0, 0, d.width, d.height);
+    x.globalCompositeOperation = 'destination-out';
+    const hole = (cx: number, cy: number, r: number, a = 1) => {
+      const g = x.createRadialGradient(cx, cy - MAP_Y, 0, cx, cy - MAP_Y, r);
+      g.addColorStop(0, `rgba(0,0,0,${a})`); g.addColorStop(0.6, `rgba(0,0,0,${a * 0.6})`); g.addColorStop(1, 'rgba(0,0,0,0)');
+      x.fillStyle = g; x.beginPath(); x.arc(cx, cy - MAP_Y, r, 0, Math.PI * 2); x.fill();
+    };
+    for (const f of this.grid.fires) hole(tileCx(f.x), tileCy(f.y), 120 + Math.sin(this.time * 9 + f.x) * 4);
+    for (const t of this.towers) if (t.kind !== 'wall') hole(t.x, t.y - 14, 34, 0.7);
+    if (this.hero.alive) hole(this.hero.x, this.hero.y - 10, 50, 0.8);
+    hole(this.camp.x, this.camp.y, 90, 0.9);
+    for (const l of this.lights) hole(l.x, l.y, l.r, Math.min(1, l.life * 3));
+    for (const e of this.enemies) hole(e.x, e.y - 10, 16, 0.35);
+    ctx.drawImage(d, 0, MAP_Y);
+    // warm glow on fires
+    ctx.globalCompositeOperation = 'lighter';
+    for (const f of this.grid.fires) {
+      const g = ctx.createRadialGradient(tileCx(f.x), tileCy(f.y), 0, tileCx(f.x), tileCy(f.y), 70);
+      g.addColorStop(0, 'rgba(255,140,40,0.22)'); g.addColorStop(1, 'rgba(255,140,40,0)');
+      ctx.fillStyle = g; ctx.fillRect(tileCx(f.x) - 70, tileCy(f.y) - 70, 140, 140);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  drawBubble(ctx: CanvasRenderingContext2D, b: Bubble) {
+    ctx.font = `600 12px ${FONT}`;
+    const w = Math.ceil(ctx.measureText(b.text).width) + 12, h = 18;
+    let x = Math.round(b.x - w / 2), y = Math.round(b.y + b.oy - h);
+    x = Math.max(4, Math.min(W - w - 4, x)); y = Math.max(MAP_Y + 2, y);
+    const a = Math.min(1, b.life * 4);
+    ctx.globalAlpha = a;
+    const bgc = b.goblin ? '#e8ffd0' : '#fffaf0';
+    ctx.fillStyle = C.out; ctx.fillRect(x - 2, y, w + 4, h); ctx.fillRect(x, y - 2, w, h + 4);
+    ctx.fillStyle = bgc; ctx.fillRect(x, y, w, h);
+    const tx = Math.max(x + 4, Math.min(x + w - 10, Math.round(b.x - 3)));
+    ctx.fillStyle = C.out; ctx.fillRect(tx - 1, y + h, 8, 4); ctx.fillRect(tx, y + h + 3, 5, 3);
+    ctx.fillStyle = bgc; ctx.fillRect(tx, y + h - 1, 6, 3); ctx.fillRect(tx + 1, y + h + 2, 3, 2);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = b.goblin ? '#2a5a1a' : '#3a1a10';
+    ctx.fillText(b.text, x + w / 2, y + h / 2 + 1);
+    ctx.globalAlpha = 1;
+  }
+
+  // ================================================================ HUD
+  drawTopBar(ctx: CanvasRenderingContext2D) {
+    const ui = this.app.ui;
+    ctx.fillStyle = '#2a1c14'; ctx.fillRect(0, 0, W, MAP_Y);
+    ctx.fillStyle = '#4a3222'; ctx.fillRect(0, MAP_Y - 3, W, 1);
+    ctx.fillStyle = '#120a06'; ctx.fillRect(0, MAP_Y - 2, W, 2);
+    txt(ctx, `${this.level + 1}. ${this.def.name}`, 10, 14, 16, '#e8d8b8');
+    const wv = Math.max(0, this.wave + 1);
+    txt(ctx, `Wave ${wv}/${this.def.waves.length}`, 330, 14, 16, '#fff6e0', 'center');
+    drawSpr(ctx, ART.coin, 478, 14, { sx: 1.6, sy: 1.6 });
+    txt(ctx, String(this.gold), 492, 14, 18, C.gold);
+    drawSpr(ctx, ART.gem, 580, 14, { sx: 1.4, sy: 1.4 });
+    txt(ctx, `${this.shinies}`, 594, 14, 18, this.shinies <= 5 ? '#ff7060' : '#9fe0ff');
+    if (this.countdown !== null) txt(ctx, `Next wave in ${Math.ceil(this.countdown)}`, 740, 14, 14, '#e8d8b8', 'center');
+    // mute + pause
+    const mx = W - 70;
+    panel(ctx, mx, 2, 30, 24, '#5e4028'); txt(ctx, this.app.muted() ? '×' : '♪', mx + 15, 14, 16, '#fff6e0', 'center');
+    ui.area(mx, 0, 32, MAP_Y, () => this.app.toggleMute());
+    panel(ctx, W - 36, 2, 30, 24, '#5e4028');
+    ctx.fillStyle = '#fff6e0'; ctx.fillRect(W - 26, 8, 3, 12); ctx.fillRect(W - 19, 8, 3, 12);
+    ui.area(W - 38, 0, 38, MAP_Y, () => { if (!this.over) { this.intro = false; this.paused = !this.paused; } });
+  }
+  drawBottomBar(ctx: CanvasRenderingContext2D) {
+    const ui = this.app.ui;
+    ctx.fillStyle = '#2a1c14'; ctx.fillRect(0, BAR_Y, W, BAR_H);
+    ctx.fillStyle = '#120a06'; ctx.fillRect(0, BAR_Y, W, 2);
+    ctx.fillStyle = '#4a3222'; ctx.fillRect(0, BAR_Y + 2, W, 1);
+    const y = BAR_Y + 5, bh = BAR_H - 9;
+    if (this.sel && !this.over) this.drawSelPanel(ctx, y, bh);
+    else {
+      TOWER_ORDER.forEach((k, i) => {
+        const x = 6 + i * 74, w = 70;
+        const def = TOWERS[k], cost = def.levels[0].cost;
+        const afford = this.gold >= cost;
+        const active = this.build === k;
+        panel(ctx, x, y, w, bh, active ? '#3f7a2a' : ui.over(x, y, w, bh) ? '#75502f' : '#5e4028', '#21140c', active ? '#6fae3a' : '#916442');
+        ctx.save(); ctx.beginPath(); ctx.rect(x + 3, y + 3, w - 6, bh - 6); ctx.clip();
+        ctx.globalAlpha = afford ? 1 : 0.45;
+        drawSpr(ctx, ART.towers[k][0], x + 22, y + bh - 2, { sx: 0.75, sy: 0.75 });
+        if (k !== 'wall') drawSpr(ctx, k === 'shaman' ? ART.shaman : ART.goblin, x + 22 + CREW[k].x * 0.75, y + bh - 2 + CREW[k].y * 0.75, { sx: 0.75, sy: 0.75 });
+        ctx.restore(); ctx.globalAlpha = 1;
+        txt(ctx, String(cost), x + w - 8, y + bh - 12, 14, afford ? C.gold : '#a08070', 'right');
+        txt(ctx, String(i + 1), x + w - 9, y + 10, 10, '#c8b090', 'right');
+        ui.area(x, y, w, bh, () => this.selectBuild(k));
+      });
+      // info text
+      const k = this.build;
+      const ix = 382;
+      if (k) {
+        const d = TOWERS[k], L = d.levels[0];
+        txt(ctx, d.name, ix, y + 10, 15, '#fff3a8');
+        const lines = wrap(ctx, d.blurb, 240, 12);
+        lines.slice(0, 2).forEach((l, i) => txt(ctx, l, ix, y + 27 + i * 13, 12, '#e8d8b8', 'left', null));
+        if (L.dmg) txt(ctx, `DMG ${L.dmg}  RNG ${L.range}`, ix + 160, y + 10, 11, '#c8b090');
+      } else {
+        txt(ctx, this.touchMode ? 'Tap the map to move the Chief.' : 'Click the map to move the Chief.', ix, y + 14, 12, '#c8b090', 'left', null);
+        txt(ctx, 'Tap a tower to upgrade or sell it.', ix, y + 32, 12, '#c8b090', 'left', null);
+      }
+    }
+    // hero button
+    const h = this.hero;
+    const hx = 640, hw = 110;
+    panel(ctx, hx, y, hw, bh, ui.over(hx, y, hw, bh) && h.alive && h.stompCd <= 0 ? '#75502f' : '#5e4028');
+    ctx.save(); ctx.beginPath(); ctx.rect(hx + 3, y + 3, 40, bh - 6); ctx.clip();
+    drawSpr(ctx, ART.chief[0], hx + 22, y + bh + 4, { sx: 1.1, sy: 1.1, alpha: h.alive ? 1 : 0.35 });
+    ctx.restore();
+    if (h.alive) {
+      ctx.fillStyle = '#1a3a1a'; ctx.fillRect(hx + 46, y + 8, 36, 5);
+      ctx.fillStyle = '#7cff5a'; ctx.fillRect(hx + 46, y + 8, 36 * h.hp / h.maxHp, 5);
+      if (h.stompCd > 0) {
+        txt(ctx, 'STOMP', hx + 74, y + 26, 13, '#8a8078', 'center');
+        ctx.fillStyle = '#21140c'; ctx.fillRect(hx + 46, y + 38, 56, 4);
+        ctx.fillStyle = C.gold; ctx.fillRect(hx + 46, y + 38, 56 * (1 - h.stompCd / HERO.stompCd), 4);
+      } else {
+        const a = 0.7 + Math.sin(this.time * 6) * 0.3;
+        ctx.globalAlpha = a; txt(ctx, 'STOMP!', hx + 74, y + 28, 14, '#fff3a8', 'center'); ctx.globalAlpha = 1;
+      }
+      txt(ctx, `Lv${h.lvl}`, hx + 104, y + 10, 10, C.gold, 'right');
+    } else {
+      txt(ctx, 'Back in', hx + 74, y + 16, 12, '#c8b090', 'center');
+      txt(ctx, `${Math.ceil(h.respawn)}s`, hx + 74, y + 33, 16, '#fff6e0', 'center');
+    }
+    ui.area(hx, y, hw, bh, () => this.stomp());
+    // speed
+    ui.button(ctx, 756, y, 56, bh, this.speed === 1 ? '▶' : '▶▶', () => { this.speed = this.speed === 1 ? 2 : 1; }, { size: 16, active: this.speed === 2, sub: this.speed === 1 ? '1x' : '2x' });
+    // gong
+    const can = this.canGong();
+    let label = 'START', sub = 'the raid!';
+    if (this.wave >= 0) { label = can ? 'NEXT WAVE' : 'RAIDING...'; sub = can && this.countdown ? `+${Math.ceil(this.countdown)} gold` : can ? '' : `${this.queue.length} coming`; }
+    if (this.wave === this.def.waves.length - 1) { label = 'FINAL WAVE'; sub = `${this.enemies.length + this.queue.length} left`; }
+    const pulse = can && this.wave < 0 ? Math.sin(this.time * 6) > 0 : false;
+    ui.button(ctx, 818, y, 136, bh, label, () => { this.intro = false; this.startWave(); }, { enabled: can, sub, color: pulse ? '#8a5a2a' : undefined });
+  }
+  drawSelPanel(ctx: CanvasRenderingContext2D, y: number, bh: number) {
+    const ui = this.app.ui; const t = this.sel!;
+    const def = TOWERS[t.kind], L = def.levels[t.lvl];
+    panel(ctx, 6, y, 620, bh, '#4a3222');
+    ctx.save(); ctx.beginPath(); ctx.rect(9, y + 3, 50, bh - 6); ctx.clip();
+    drawSpr(ctx, ART.towers[t.kind][t.lvl], 34, y + bh - 2, { sx: 0.8, sy: 0.8 });
+    ctx.restore();
+    txt(ctx, `${L.name}`, 66, y + 13, 16, '#fff3a8');
+    txt(ctx, t.kind === 'wall' ? 'Level 1' : `Level ${t.lvl + 1}/3`, 66 + 0, y + 32, 12, '#c8b090');
+    if (t.kind !== 'wall') {
+      let stats = `DMG ${L.dmg}  RNG ${L.range}  ${(1 / L.rate).toFixed(1)}/s`;
+      if (L.splash) stats += `  SPLASH`;
+      if (L.slow) stats += `  SLOW ${Math.round(L.slow * 100)}%`;
+      txt(ctx, stats, 130, y + 32, 12, '#e8d8b8');
+    }
+    const next = def.levels[t.lvl + 1];
+    if (next) {
+      const ok = this.gold >= next.cost;
+      ui.button(ctx, 340, y + 2, 150, bh - 4, 'UPGRADE', () => this.upgrade(t), { enabled: true, color: ok ? '#3f7a2a' : '#4e443c', sub: `${next.cost} gold → ${next.name}`.slice(0, 26) });
+    } else txt(ctx, 'MAX LEVEL', 415, y + bh / 2, 14, C.gold, 'center');
+    ui.button(ctx, 496, y + 2, 84, bh - 4, 'SELL', () => this.sell(t), { sub: `+${Math.floor(t.spent * 0.7)}` });
+    ui.button(ctx, 586, y + 2, 36, bh - 4, '×', () => { this.sel = null; }, { size: 20 });
+  }
+
+  // ================================================================ overlays
+  dim(ctx: CanvasRenderingContext2D, a = 0.55) { ctx.fillStyle = `rgba(10,6,4,${a})`; ctx.fillRect(0, 0, W, H); }
+  drawIntro(ctx: CanvasRenderingContext2D, ui: UI) {
+    this.dim(ctx, 0.5);
+    const w = 560, h = 250, x = W / 2 - w / 2, y = 150;
+    panel(ctx, x, y, w, h, '#4a3222');
+    txt(ctx, `Level ${this.level + 1}`, W / 2, y + 26, 16, '#c8b090', 'center');
+    txt(ctx, this.def.name, W / 2, y + 56, 34, '#fff3a8', 'center', C.out, 700);
+    wrap(ctx, this.def.tip, w - 70, 15).forEach((l, i) => txt(ctx, l, W / 2, y + 100 + i * 20, 15, '#fff6e0', 'center'));
+    txt(ctx, `${this.def.waves.length} waves  ·  ${this.def.gold} gold to start  ·  protect your ${START_SHINIES} shinies`, W / 2, y + 170, 13, '#c8b090', 'center');
+    const a = 0.6 + Math.sin(this.time * 25) * 0.4;
+    ctx.globalAlpha = a; txt(ctx, this.touchMode ? 'Tap to begin' : 'Click to begin', W / 2, y + 214, 18, C.gold, 'center'); ctx.globalAlpha = 1;
+    drawSpr(ctx, ART.chief[0], x + 40, y + h - 10, { sx: 1.5, sy: 1.5 });
+    drawSpr(ctx, ART.raider[1][0], x + w - 40, y + h - 10, { sx: 1.5, sy: 1.5, flip: true });
+    ui.area(0, 0, W, H, () => { this.intro = false; });
+  }
+  drawPause(ctx: CanvasRenderingContext2D, ui: UI) {
+    this.dim(ctx);
+    const w = 300, h = 260, x = W / 2 - w / 2, y = 150;
+    ui.area(0, 0, W, H, () => { });
+    panel(ctx, x, y, w, h, '#4a3222');
+    txt(ctx, 'Paused', W / 2, y + 32, 30, '#fff3a8', 'center', C.out, 700);
+    ui.button(ctx, x + 40, y + 64, w - 80, 40, 'Resume', () => { this.paused = false; });
+    ui.button(ctx, x + 40, y + 112, w - 80, 40, 'Restart level', () => this.app.startLevel(this.level));
+    ui.button(ctx, x + 40, y + 160, w - 80, 40, 'Level select', () => this.app.toLevels());
+    ui.button(ctx, x + 40, y + 208, w - 80, 36, this.app.muted() ? 'Sound: off' : 'Sound: on', () => this.app.toggleMute(), { size: 14 });
+  }
+  drawOver(ctx: CanvasRenderingContext2D, ui: UI) {
+    this.dim(ctx, 0.6);
+    const w = 460, h = 280, x = W / 2 - w / 2, y = 140;
+    ui.area(0, 0, W, H, () => { });
+    panel(ctx, x, y, w, h, '#4a3222');
+    if (this.over === 'win') {
+      txt(ctx, 'VICTORY!', W / 2, y + 40, 40, '#fff3a8', 'center', C.out, 700);
+      txt(ctx, this.winLine(), W / 2, y + 80, 15, '#fff6e0', 'center');
+      for (let i = 0; i < 3; i++) {
+        const show = this.overT > 1.1 + i * 0.35;
+        const s = i < this.stars && show ? ART.star : ART.starEmpty;
+        const sc = i < this.stars && show ? 2.6 + Math.max(0, 1.4 - (this.overT - 1.1 - i * 0.35) * 5) : 2.6;
+        drawSpr(ctx, s, W / 2 - 60 + i * 60, y + 130, { sx: sc, sy: sc });
+      }
+      txt(ctx, `${this.shinies}/${START_SHINIES} shinies kept`, W / 2, y + 172, 14, '#c8b090', 'center');
+      const hasNext = this.level < LEVELS.length - 1;
+      if (hasNext) ui.button(ctx, x + 30, y + 200, 190, 50, 'Next level', () => this.app.startLevel(this.level + 1), { active: true });
+      else ui.button(ctx, x + 30, y + 200, 190, 50, 'All done!', () => this.app.toLevels(), { active: true });
+      ui.button(ctx, x + 240, y + 200, 90, 50, 'Replay', () => this.app.startLevel(this.level));
+      ui.button(ctx, x + 340, y + 200, 90, 50, 'Levels', () => this.app.toLevels());
+    } else {
+      txt(ctx, 'RAIDED!', W / 2, y + 44, 40, '#ff8060', 'center', C.out, 700);
+      txt(ctx, 'The vikings took every last shiny.', W / 2, y + 92, 16, '#fff6e0', 'center');
+      txt(ctx, 'The goblins are very sad. One is crying a little.', W / 2, y + 116, 14, '#c8b090', 'center');
+      drawSpr(ctx, ART.goblin, W / 2, y + 170, { sx: 2, sy: 2 });
+      ui.button(ctx, x + 60, y + 200, 200, 50, 'Try again', () => this.app.startLevel(this.level), { active: true });
+      ui.button(ctx, x + 280, y + 200, 120, 50, 'Levels', () => this.app.toLevels());
+    }
+  }
+  private _winLine = '';
+  winLine() {
+    if (!this._winLine) this._winLine = pick(['The vikings went home crying.', 'Shinies: safe. Vikings: bonked.', 'The Chief is doing a little dance.', 'Not a single beard left unsinged.']);
+    return this._winLine;
+  }
+}

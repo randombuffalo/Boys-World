@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="theme-color" content="#14110f" />
+<title>Goblin Hoard</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #14110f; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; touch-action: none;
+         -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; touch-action: none; }
+  #rotate { display: none; position: fixed; inset: 0; background: #14110f; color: #fff3a8; font: 600 20px "Pixelify Sans", monospace;
+            align-items: center; justify-content: center; text-align: center; padding: 24px; z-index: 5; }
+  @media (orientation: portrait) and (pointer: coarse) { #rotate { display: flex; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="rotate">Turn your phone sideways<br>for maximum goblin.</div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
