@@ -118,7 +118,8 @@ class App implements AppApi {
     this.ui.button(ctx, 20, H - 70, 120, 48, '← Back', () => { this.scene = 'title'; });
     if (CHANNEL === 'staging')
       this.ui.button(ctx, W / 2 - 130, H - 70, 260, 48, 'Test the Jarl (staging)', () => this.startBossTest(), { size: 15, color: '#8a3a2a' });
-    if (this.save.unlocked < LEVELS.length)
+    // playtest tools: staging site only
+    if (CHANNEL === 'staging' && this.save.unlocked < LEVELS.length)
       this.ui.button(ctx, W - 230, H - 70, 210, 48, 'Unlock all (playtest)', () => { this.save.unlocked = LEVELS.length; localStorage.setItem(KEY('gh.save'), JSON.stringify(this.save)); }, { size: 13 });
   }
 
